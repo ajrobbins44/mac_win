@@ -150,26 +150,39 @@ auctions = Table(
         Integer, 
         nullable=False
     ),
-    
+
+    # Auction type category identifier
+    Column(
+        "auction_type_id", 
+        Integer, 
+        nullable=False
+    ),
+
     # Auction-wide Boolean-like values
-    Column("auction_type_id", Integer),
-    Column("allow_transfers_source", Integer),
-    Column("free_transfers_source", Integer),
-    Column("online_only_source", Integer),
-    Column("members_only_source", Integer),
-    Column("non_taxable_source", Integer),
-    Column("immediate_settle_source", Integer),
+    Column(
+        "allows_transfers", 
+        Integer, 
+        nullable=False),
+    Column(
+        "has_free_transfers", 
+        Integer,
+        nullable=False
+    ),
 
     # Auction-wide timing rules
-    Column("stagger_close_seconds", Integer),
-    Column("extension_window_seconds", Integer),
-    Column("time_extension_seconds", Integer),
-
-    # Auction-wide fee overrides and lot totals
-    #
-    # Unknown fields remain TEXT in staging until their source
-    # meanings are established.
-    Column("lot_fee_override_source", Text),
-    Column("buyers_premium_override_source", Text),
-    Column("total_lots_source", Integer),
+    Column(
+        "stagger_close_seconds", 
+        Integer,
+        nullable=False
+    ),
+    Column(
+        "extension_window_seconds", 
+        Integer, 
+        nullable=False
+    ),
+    Column(
+        "time_extension_seconds", 
+        Integer,
+        nullable=False
+    ),
 )

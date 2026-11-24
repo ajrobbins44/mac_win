@@ -1,35 +1,28 @@
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
-from pprint import pprint
 
-from sqlalchemy import (
-    create_engine,
-    inspect,
-    select,
-)
+from sqlalchemy import create_engine, inspect, select
+
+from database.staging_tables import staging_auctions
 
 from processing.constants import (
     STAGING_DATABASES,
-    SHARED_LOT_FIELDS,
     TABLES_TO_AUDIT,
+    SHARED_LOT_FIELDS,
 )
 
-from processing.audit.staging_audits import (
-    audit_auction_id_overlap,
-    audit_column_profiles,
+from processing.audit.database_audits import (
     audit_shared_lot_fields,
-    audit_referential_integrity,
-    audit_bid_record_counts,
-    audit_auction_id_overlap,
-
-    # Helper functions added after the initial audit results
-    # revealed a need for further investigation of specific issues.
     sample_shared_field_disagreements,
+    audit_referential_integrity,
     find_summaries_without_details,
+    audit_bid_record_counts,
 )
 
-from database.staging_tables import (
-    staging_auctions,
+from processing.audit.cross_database_audits import (
+    audit_column_profiles,
+    combine_column_profiles,
+    audit_auction_id_overlap,
 )
 
 # ------------------------------------------------------
@@ -40,12 +33,10 @@ def audit_database(
     conn,
     database_name: str,
 ) -> dict:
-    """
-    Execute the complete audit suite for one staging database.
+    """Run database-level checks and collect evidence for cross-database audits.
 
-    All audit functions share the same read-only connection.
-    Their results are often stored under 'mac_win/runtime/audits/staging'
-    for future reference.
+    Use the caller's read-only connection. Return this database's results
+    for later aggregation and reporting.
     """
 
     inspector = inspect(conn)
@@ -64,7 +55,7 @@ def audit_database(
     }
 
     # ------------------------------------------------------
-    # 1. TABLE INVENTORY AND COLUMN PROFILES
+    # 1. TABLE INVENTORY AND COLUMN PROFILE EVIDENCE
     # ------------------------------------------------------
 
     for table_name in TABLES_TO_AUDIT:
@@ -185,9 +176,7 @@ def audit_database(
     # ------------------------------------------------------
 
     # The referential integrity audit reports how many lot
-    # summaries lack corresponding detail records. Missing
-    # lot details are the only flagged issues in audits 
-    # conducted so far.
+    # summaries lack corresponding detail records. 
     #
     # This diagnostic query retrieves the identifiers of
     # those summaries.
@@ -219,287 +208,501 @@ def audit_database(
         staging_auctions.c.auction_id,
         staging_auctions.c.auction_number,
     )
-    results["auction_identifiers"] = conn.execute(stmt).mappings().all()
+
+    results["auction_identifiers"] = [
+        dict(row)
+        for row in conn.execute(stmt).mappings()
+    ]
 
     # Return the complete results dictionary for one monthly database audit.
     return results
 
-# ------------------------------------------------------
+# ----------------------------------------------------------------------
 # AUDIT_ALL_DATABASES
-# ------------------------------------------------------
+# ----------------------------------------------------------------------
 
-def audit_all_databases() -> dict:
-  
-    # Initialize a dictionary to store all audit results
-    # under its respective database name as the key.
-    all_results = {}
+def audit_all_databases(databases=None):
+    """Collect monthly evidence and calculate cross-database results."""
 
-    for database_name, db_path in STAGING_DATABASES.items():
+    if databases is None:
+        databases = STAGING_DATABASES
 
-        # STAGING_DATABASES maps each report label (the database name) 
-        # to its corresponding file path.
-        db_path = Path(db_path)
+    if not databases:
+        raise ValueError("No staging databases configured")
 
-        if not db_path.is_file():
+    monthly_results = {}
+    seen_paths = set()
+
+    # ------------------------------------------------------------------
+    # 1. COLLECT EVIDENCE FROM EACH DATABASE
+    # ------------------------------------------------------------------
+
+    for database_name, database_path in databases.items():
+        path = Path(database_path).resolve()
+
+        if not path.is_file():
             raise FileNotFoundError(
-                f"Staging database not found: {db_path}"
+                f"Staging database not found: {path}"
             )
 
-        # SQLite URI mode=ro prevents writes through this
-        # connection to the staging database.
-        database_uri = (
-            db_path.resolve().as_uri() + "?mode=ro"
-        )
+        # Avoid counting the same file twice under different report labels.
+        if path in seen_paths:
+            raise ValueError(
+                f"Input file configured more than once: {path}"
+            )
 
-        # uri=true is required to use read-only mode with SQLite URIs.
+        seen_paths.add(path)
+
+        # Open the source file read-only.
+        database_uri = path.as_uri()
+
         engine = create_engine(
-            "sqlite:///" + database_uri + "&uri=true"
+            f"sqlite:///{database_uri}?mode=ro&uri=true"
         )
 
         try:
-            # Scoped to each monthly database.
             with engine.connect() as conn:
-
-                # Execute all audits on this database.
-                results = audit_database(
+                monthly_results[database_name] = audit_database(
                     conn=conn,
                     database_name=database_name,
                 )
-                all_results[database_name] = results
 
         finally:
-            # Release the SQLite connection pool and file handles.
             engine.dispose()
 
-    auctions_by_database = {
-        database_name: results["auction_identifiers"]
-        for database_name, results in all_results.items()
-    }
+    # ------------------------------------------------------------------
+    # 2. CLASSIFY COLUMNS ACROSS ALL DATABASES
+    # ------------------------------------------------------------------
 
-    overlaps = audit_auction_id_overlap(auctions_by_database)
+    # Reuse the profile evidence already collected above.
+    combined_profiles = combine_column_profiles(monthly_results)
 
-    # Give each monthly report the overlaps that involve its database.
-    for database_name, results in all_results.items():
-        results["auction_id_overlap"] = {
-            auction_id: sources
-            for auction_id, sources in overlaps.items()
-            if database_name in sources
-        }
+    # ------------------------------------------------------------------
+    # 3. FIND AUCTION IDS PRESENT IN MULTIPLE DATABASES
+    # ------------------------------------------------------------------
 
-    return all_results
+    auctions_by_database = {}
 
-    
-
-# ------------------------------------------------------
-# PRINT_AUDIT_SUMMARY
-# ------------------------------------------------------
-
-def print_audit_summary(results: dict) -> None:
-    """
-    Display a readable summary without discarding
-    the underlying detailed audit results.
-    """
-
-    # Output header for each database's audit summary.
-    print(f"\n{'=' * 65}")
-    print(f"Database: {results['database_name']}")
-    print(f"{'=' * 65}")
-
-    # Table inventory
-    print("\n1. TABLE INVENTORY AND COLUMN PROFILES")
-
-    for table in results["table_inventory"]:
-        print(
-            f"  {table['table_name']}: "
-            f"{table['row_count']:,} rows, "
-            f"{table['column_count']} columns"
+    for database_name, database_results in monthly_results.items():
+        auctions_by_database[database_name] = (
+            database_results["auction_identifiers"]
         )
 
-    profiles = results["column_profiles"]
-
-    # Count how many columns fall into each classification.
-    classifications = Counter(
-        profile["classification"]
-        for profile in profiles
+    auction_overlaps = audit_auction_id_overlap(
+        auctions_by_database
     )
 
-    print(f"  \nTotal columns profiled: {len(profiles)}")
+    # Store cross-database findings once, alongside the monthly evidence.
+    return {
+        "databases": monthly_results,
+        "column_profiles": combined_profiles,
+        "auction_id_overlap": auction_overlaps,
+    }
 
-    for classification, count in sorted(
-        classifications.items()
-    ):
-        print(f"  {classification}: {count}")
+# ----------------------------------------------------------------------
+# PRINT_ALL_DATABASE_AUDIT_SUMMARY
+# ----------------------------------------------------------------------
 
-    # Display the specific columns that warrant examination.
-    # Variable columns are omitted because they are generally
-    # expected to vary across auction and lot records.
-    for classification in (
+def print_all_database_audit_summary(results):
+    """Print combined findings, identifying databases with individual issues."""
+
+    monthly_results = results["databases"]
+    column_profiles = results["column_profiles"]
+
+    print(f"\n{'=' * 65}")
+    print(
+        f"STAGING AUDIT ACROSS "
+        f"{len(monthly_results)} DATABASES"
+    )
+    print("=" * 65)
+
+    # ------------------------------------------------------------------
+    # 1. TABLE ROW TOTALS
+    # ------------------------------------------------------------------
+
+    table_totals = Counter()
+
+    for database_results in monthly_results.values():
+        for table in database_results["table_inventory"]:
+            table_name = table["table_name"]
+            table_totals[table_name] += table["row_count"]
+
+    print("\n1. TABLE ROW TOTALS")
+    print("  Totals include records repeated across database files.")
+
+    for table_name, row_count in sorted(table_totals.items()):
+        print(f"  {table_name}: {row_count:,} rows")
+
+    # ------------------------------------------------------------------
+    # 2. COLUMN PROFILES ACROSS ALL DATABASES
+    # ------------------------------------------------------------------
+
+    print("\n2. COLUMN PROFILES ACROSS ALL DATABASES")
+    print(f"  Table/column pairs profiled: {len(column_profiles):,}")
+
+    classifications = (
+        "empty_table",
         "all_null",
         "strict_constant",
         "constant_when_present",
         "variable_with_nulls",
-    ):
+        "variable",
+    )
+
+    constant_classifications = (
+        "strict_constant",
+        "constant_when_present",
+    )
+
+    for classification in classifications:
+
         matching_profiles = [
             profile
-            for profile in profiles
+            for profile in column_profiles
             if profile["classification"] == classification
         ]
 
-        if not matching_profiles:
+        print(
+            f"\n  {classification.upper()}: "
+            f"{len(matching_profiles):,} columns"
+        )
+
+        # Fully populated variable columns are counted above.
+        # Individual listings focus on other classifications.
+        if classification == "variable":
             continue
 
-        print(f"\n  {classification.upper()} COLUMNS:")
-
         for profile in matching_profiles:
+            constant_value_text = ""
+
+            if classification in constant_classifications:
+                constant_value_text = (
+                    f" | value: {profile['constant_value']!r}"
+                )
+
             print(
                 f"    {profile['table_name']}."
                 f"{profile['column_name']}"
                 f" | non-NULL: {profile['non_null_count']:,}"
                 f"/{profile['row_count']:,}"
-                f" | distinct: "
-                f"{profile['distinct_non_null_count']}"
+                f" | NULL: {profile['null_count']:,}"
+                f"{constant_value_text}"
             )
 
-    # Shared field comparisons
-    print("\n2. SHARED LOT FIELD CONSISTENCY")
+    # ------------------------------------------------------------------
+    # 2A. CONSTANT VALUES THAT DIFFER BETWEEN DATABASES
+    # ------------------------------------------------------------------
 
-    shared_results = results["shared_lot_fields"]
+    # Monthly constants do not necessarily imply a global constant.
+    # For example, January may contain only 0 and February only 1.
+    print("\n  CONSTANT VALUES THAT DIFFER BETWEEN DATABASES")
 
-    print(f"  Fields compared: {len(shared_results)}\n")
+    differing_constants_found = False
 
-    for field in shared_results:
+    for profile in column_profiles:
+        constant_values_by_database = {}
 
-        mismatch_count = int(field["mismatch_count"])
-        summary_only = int(field["summary_only_count"])
-        detail_only = int(field["detail_only_count"])
+        for database_name, monthly_profile in (
+            profile["monthly_profiles"].items()
+        ):
+            if monthly_profile["distinct_non_null_count"] == 1:
+                constant_values_by_database[database_name] = (
+                    monthly_profile["constant_value"]
+                )
 
-        # Report both value conflicts and asymmetric NULLs.
-        if mismatch_count or summary_only or detail_only:
-            print(
-                f"  {field['field_name']}: "
-                f"{mismatch_count} mismatches, "
-                f"{summary_only} summary-only, "
-                f"{detail_only} detail-only"
-            )
+        distinct_values = set(
+            constant_values_by_database.values()
+        )
 
-    # items() will yield each field name and its corresponding list of example disagreements.
-    for field_name, examples in results["shared_lot_fields_disagreement_samples"].items():
-            print(f"\n  Examples for {field_name}:")
+        if len(distinct_values) <= 1:
+            continue
+
+        differing_constants_found = True
+
+        print(
+            f"    {profile['table_name']}."
+            f"{profile['column_name']}:"
+        )
+
+        for database_name, value in sorted(
+            constant_values_by_database.items()
+        ):
+            print(f"      {database_name}: {value!r}")
+
+    if not differing_constants_found:
+        print("    None")
+
+    # ------------------------------------------------------------------
+    # 2B. SCHEMA GAPS
+    # ------------------------------------------------------------------
+
+    # An absent column is different from a column containing NULL values.
+    print("\n  COLUMNS MISSING FROM SOME DATABASES")
+
+    schema_gaps_found = False
+
+    for profile in column_profiles:
+        missing_databases = profile["missing_from_databases"]
+
+        if not missing_databases:
+            continue
+
+        schema_gaps_found = True
+        database_names = ", ".join(sorted(missing_databases))
+
+        print(
+            f"    {profile['table_name']}."
+            f"{profile['column_name']}"
+            f" | absent in: {database_names}"
+        )
+
+    if not schema_gaps_found:
+        print("    None")
+
+    # ------------------------------------------------------------------
+    # 3. SHARED LOT FIELD CONSISTENCY
+    # ------------------------------------------------------------------
+
+    print("\n3. SHARED LOT FIELD CONSISTENCY")
+
+    shared_field_totals = defaultdict(Counter)
+
+    count_fields = (
+        "compared_lots",
+        "match_count",
+        "mismatch_count",
+        "summary_only_count",
+        "detail_only_count",
+        "both_null_count",
+    )
+
+    issue_count_fields = (
+        "mismatch_count",
+        "summary_only_count",
+        "detail_only_count",
+    )
+
+    # Add each field's counts across the monthly databases.
+    for database_results in monthly_results.values():
+        for field_result in database_results["shared_lot_fields"]:
+            field_name = field_result["field_name"]
+
+            for count_field in count_fields:
+                shared_field_totals[field_name][count_field] += (
+                    int(field_result[count_field])
+                )
+
+    print(f"  Fields compared: {len(shared_field_totals):,}")
+
+    shared_field_issues_found = False
+
+    for field_name, counts in sorted(shared_field_totals.items()):
+
+        has_issues = any(
+            counts[count_field] > 0
+            for count_field in issue_count_fields
+        )
+
+        if not has_issues:
+            continue
+
+        shared_field_issues_found = True
+
+        print(
+            f"\n  {field_name}:"
+            f"\n    Compared lots: {counts['compared_lots']:,}"
+            f"\n    Value mismatches: {counts['mismatch_count']:,}"
+            f"\n    Summary-only values: {counts['summary_only_count']:,}"
+            f"\n    Detail-only values: {counts['detail_only_count']:,}"
+        )
+
+        # Examples describe non-NULL value conflicts only.
+        # Limit output to five examples per field across all databases.
+        if counts["mismatch_count"] == 0:
+            continue
+
+        print("    Value mismatch examples:")
+
+        examples_printed = 0
+        example_limit = 5
+
+        for database_name, database_results in monthly_results.items():
+            samples_by_field = database_results[
+                "shared_lot_fields_disagreement_samples"
+            ]
+
+            examples = samples_by_field.get(field_name, [])
+
             for example in examples:
-                print(f"    {example}")
+                print(f"      {database_name}: {example}")
+                examples_printed += 1
 
-    # Referential integrity
-    print("\n3. REFERENTIAL INTEGRITY")
+                if examples_printed >= example_limit:
+                    break
 
-    for check, value in results[
-        "referential_integrity"
-    ].items():
+            if examples_printed >= example_limit:
+                break
 
-        if check != "database_name":
-            print(f"  {check}: {value}")
+        if examples_printed == 0:
+            print("      No samples collected.")
 
-    if results["summaries_without_details"]:
-        missing_summary_details = results["summaries_without_details"]
-        print(f" \nMissing summary detail records: {len(missing_summary_details)}")
+    if not shared_field_issues_found:
+        print("  No value mismatches or asymmetric NULLs found.")
 
-        for lot in missing_summary_details:
+    # ------------------------------------------------------------------
+    # 4. REFERENTIAL INTEGRITY AND RECORD COVERAGE
+    # ------------------------------------------------------------------
+
+    print("\n4. REFERENTIAL INTEGRITY AND RECORD COVERAGE")
+
+    integrity_totals = Counter()
+    relationship_issues_found = False
+
+    # Keep the source database visible for any nonzero issue counts.
+    for database_name, database_results in monthly_results.items():
+        integrity_results = database_results["referential_integrity"]
+
+        for check_name, issue_count in integrity_results.items():
+
+            if check_name == "database_name":
+                continue
+
+            issue_count = int(issue_count)
+            integrity_totals[check_name] += issue_count
+
+            if issue_count > 0:
+                relationship_issues_found = True
+
+                print(
+                    f"  {database_name}: "
+                    f"{check_name} = {issue_count:,}"
+                )
+
+    if not relationship_issues_found:
+        print("  No relationship or coverage issues found.")
+
+    print("\n  Combined counts:")
+
+    for check_name, issue_count in sorted(integrity_totals.items()):
+        print(f"    {check_name}: {issue_count:,}")
+
+    # ------------------------------------------------------------------
+    # 4A. SUMMARIES WITHOUT DETAILS
+    # ------------------------------------------------------------------
+
+    print("\n  MISSING LOT DETAIL EXAMPLES")
+
+    missing_details_found = False
+    missing_detail_limit = 10
+
+    for database_name, database_results in monthly_results.items():
+        missing_details = database_results["summaries_without_details"]
+
+        if not missing_details:
+            continue
+
+        missing_details_found = True
+
+        print(
+            f"    {database_name}: "
+            f"{len(missing_details):,} summaries without details"
+        )
+
+        for lot in missing_details[:missing_detail_limit]:
             print(
-                f"  lot_id={lot['lot_id']}, "
+                f"      lot_id={lot['lot_id']}, "
                 f"auction_id={lot['auction_id']}, "
                 f"lot_number={lot['lot_number']}, "
                 f"collection_run_id={lot['collection_run_id']}"
             )
 
-    # Bid count consistency
-    print("\n4. BID RECORD CONSISTENCY")
+        remaining_count = len(missing_details) - missing_detail_limit
 
-    for check, value in results[
-        "bid_record_counts"
-    ].items():
-        print(f"  {check}: {value}")
-
-
-# ------------------------------------------------------
-# PRINT_ALL_DATABASES_AUDIT_SUMMARY
-# ------------------------------------------------------
-
-def print_all_databases_audit_summary(all_results):
-    table_totals = Counter()
-    shared_totals = {}
-
-    for database_name, results in all_results.items():
-        for table in results["table_inventory"]:
-            table_totals[table["table_name"]] += table["row_count"]
-
-        for field in results["shared_lot_fields"]:
-            field_name = field["field_name"]
-            counts = shared_totals.setdefault(field_name, Counter())
-
-            for key in (
-                "mismatch_count",
-                "summary_only_count",
-                "detail_only_count",
-            ):
-                counts[key] += int(field[key])
-
-    print(f"\nCOMBINED STAGING AUDIT ({len(all_results)} databases)")
-
-    print("\n1. TABLE ROW TOTALS")
-    for table_name, count in sorted(table_totals.items()):
-        print(f"  {table_name}: {count:,} rows")
-
-    print("\n2. SHARED LOT FIELD CONSISTENCY")
-    for field_name, counts in sorted(shared_totals.items()):
-        if any(counts.values()):
+        if remaining_count > 0:
             print(
-                f"  {field_name}: "
-                f"{counts['mismatch_count']:,} mismatches, "
-                f"{counts['summary_only_count']:,} summary-only, "
-                f"{counts['detail_only_count']:,} detail-only"
+                f"      {remaining_count:,} additional records "
+                f"retained in the results."
             )
 
-    print("\n3. CROSS-DATABASE AUCTION ID OVERLAP")
+    if not missing_details_found:
+        print("    None")
 
-    overlaps = {}
-    for monthly_results in all_results.values():
-        overlaps.update(monthly_results["auction_id_overlap"])
-    
-    print(f"  Auction IDs found in multiple databases: {len(overlaps):,}")
+    # ------------------------------------------------------------------
+    # 5. BID RECORD CONSISTENCY
+    # ------------------------------------------------------------------
 
-    for auction_id, sources in overlaps.items():
-        locations = ", ".join(
-            f"{database_name} ({auction_number})"
-            for database_name, auction_number in sorted(sources.items())
-        )
-        print(f"  {auction_id}: {locations}")
-            
-# ------------------------------------------------------
+    print("\n5. BID RECORD CONSISTENCY")
+
+    bid_count_totals = Counter()
+
+    for database_name, database_results in monthly_results.items():
+        bid_results = database_results["bid_record_counts"]
+
+        # Counter.update() adds values belonging to the same count key.
+        bid_count_totals.update(bid_results)
+
+        mismatch_count = bid_results["bid_count_mismatches"]
+
+        if mismatch_count > 0:
+            print(
+                f"  {database_name}: "
+                f"{mismatch_count:,} bid-count mismatches"
+            )
+
+    print(
+        f"  Histories checked: "
+        f"{bid_count_totals['histories_checked']:,}"
+    )
+
+    print(
+        f"  Bid-count mismatches: "
+        f"{bid_count_totals['bid_count_mismatches']:,}"
+    )
+
+    # ------------------------------------------------------------------
+    # 6. CROSS-DATABASE AUCTION ID OVERLAP
+    # ------------------------------------------------------------------
+
+    print("\n6. CROSS-DATABASE AUCTION ID OVERLAP")
+
+    overlaps = results["auction_id_overlap"]
+
+    print(
+        f"  Auction IDs present in multiple databases: "
+        f"{len(overlaps):,}"
+    )
+
+    for auction_id, sources in sorted(overlaps.items()):
+        source_labels = []
+
+        for database_name, auction_number in sorted(sources.items()):
+            source_labels.append(
+                f"{database_name} ({auction_number})"
+            )
+
+        source_description = ", ".join(source_labels)
+
+        print(f"  {auction_id}: {source_description}")
+
+# ----------------------------------------------------------------------
 # MAIN
-# ------------------------------------------------------
-def main() -> None:
-    """
-    Audit every configured monthly staging database.
+# ----------------------------------------------------------------------
 
-    Database files are opened read-only. Results are
-    accumulated across months without merging or modifying
-    the underlying staging databases.
-    """
+def main():
+    """Run the staging audits and print one combined report."""
 
-    all_results = audit_all_databases()
+    results = audit_all_databases()
 
-    for results in all_results.values():
-        # Display the concise per-database summary.
-        print_audit_summary(results)
+    # Display combined findings, retaining database labels for issues.
+    print_all_database_audit_summary(results)
+
+    database_count = len(results["databases"])
 
     print(
         f"\nCompleted audits for "
-        f"{len(all_results)} staging databases."
+        f"{database_count} staging databases."
     )
-
-    print_all_databases_audit_summary(all_results)
-
-    print("\nEnd of combined audit summary.")
-
 
 if __name__ == "__main__":
     main()
+

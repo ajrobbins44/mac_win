@@ -1,93 +1,219 @@
-import re
-
-from datetime import date, datetime, timedelta, timezone
+import json
 from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.dialects.sqlite import insert
 
-from database.staging_tables import staging_auctions
+from database.staging_tables import (
+    collection_runs as staging_runs,
+    staging_auctions
+)
 from database.processed_tables import auctions as processed_auctions
 from database.processed_tables import collection_runs as processed_runs
 
-from processing.helpers.dates import (
-    HENDERSON_TIMEZONE, 
+from processing.helpers.temporal import (
     parse_utc_timestamp,
-    parse_utc_timestamp_fields, 
+    validate_past_timestamp_range,
     normalize_henderson_timestamp_fields,
 )
 from processing.helpers.validation import (
     verify_keys_match,
     validate_positive_integers,
-    validate_nonempty_text,
+    validate_nonempty_text_fields,
+    validate_boolean_fields,
+    validate_nonnegative_integers
 )
 
 # ----------------------------------------------------------------------
-# VALIDATE_PICKUP_DEADLINE
+# VALIDATE_BUILDING_SCOPE
 # ----------------------------------------------------------------------
 
-def validate_pickup_deadline(
-    pickup_deadline_at_local: str,
-    scheduled_close_at_local: str,
-) -> None:
-    """Validate local offsets and the proposed three-/four-day pickup window."""
-    timestamps = {}
+def validate_building_scope(
+    building_id: int,
+    target_building_ids: str,
+) -> int:
+    """Require the building to belong to the run's JSON target-building list."""
 
-    for field, value in (
-        ("pickup_deadline_at_local", pickup_deadline_at_local),
-        ("scheduled_close_at_local", scheduled_close_at_local),
-    ):
-        try:
-             # Parse to a datetime object for date comparison.
-            timestamp = datetime.fromisoformat(value)
-        except (TypeError, ValueError) as exc:
-            raise ValueError(f"Invalid {field}: {value!r}") from exc
-
-        if timestamp.utcoffset() is None:
-            raise ValueError(f"{field} requires a UTC offset: {value!r}")
-
-        henderson_time = timestamp.astimezone(HENDERSON_TIMEZONE)
-
-        if timestamp.utcoffset() != henderson_time.utcoffset():
-            raise ValueError(
-                f"{field} requires a Henderson UTC offset: {value!r}"
-            )
-
-        timestamps[field] = timestamp
-
-    closing = timestamps["scheduled_close_at_local"]
-    deadline = timestamps["pickup_deadline_at_local"]
-
-    # Apply the proposed calendar-day rule, counting from the day after closing.
-    # Monday=0, Friday=4, Saturday=5.
-    pickup_days = 4 if closing.weekday() in (4, 5) else 3
-    expected_date = closing.date() + timedelta(days=pickup_days)
-
-    if deadline.date() != expected_date:
+    if type(building_id) is not int or building_id <= 0:
         raise ValueError(
-            f"Pickup deadline date {deadline.date()} does not match "
-            f"expected date {expected_date}; "
-            f"scheduled close was {scheduled_close_at_local}"
+            f"building_id must be a positive integer, got {building_id!r}"
         )
-    
+
+    try: 
+        allowed_buildings = json.loads(target_building_ids)
+
+    except (TypeError, ValueError) as exc:
+        raise ValueError(
+            "target_building_ids must contain a valid JSON list"
+        ) from exc
+
+    if (
+        not isinstance(allowed_buildings, list)
+        or not allowed_buildings
+        or any(
+            type(value) is not int or value <= 0
+            for value in allowed_buildings
+        )
+    ):
+        raise ValueError(
+            "target_building_ids must be a nonempty JSON list "
+            "of positive integers"
+        )
+
+    if building_id not in allowed_buildings:
+        raise ValueError(
+            f"building_id {building_id} is outside the collection "
+            f"run's target buildings {allowed_buildings}"
+        )
+
+    return building_id
+
+# ----------------------------------------------------------------------
+# GET_BUILDING_SCOPE_BY_RUN
+# ----------------------------------------------------------------------
+
+def get_building_scope_by_run(source) -> dict[int, str]:
+    """Map staging collection-run IDs to their JSON target-building lists."""
+
+    stmt = select(
+        staging_runs.c.collection_run_id,
+        staging_runs.c.target_building_ids,
+    )
+
+    return {
+        row["collection_run_id"]: row["target_building_ids"]
+        for row in source.execute(stmt).mappings()
+    }
+
+# ----------------------------------------------------------------------
+# PREPARE_AUCTION_VALUES
+# ----------------------------------------------------------------------
+
+def prepare_auction_values(
+    row,
+    *,
+    processed_run_id,
+    target_building_ids,
+):
+    """Validate and transform one staging auction into processed values."""
+
+    text_values = validate_nonempty_text_fields(
+        row,
+        ("auction_number",),
+    )
+
+    # Parses UTC timestamp before validating that the auction is
+    # complete using current date as the reference point in time.
+    validate_past_timestamp_range(
+        row,
+        start_field="opening_date_source",
+        end_field="closing_date_source",
+    )
+
+    local_timestamps = normalize_henderson_timestamp_fields(
+        row,
+        (
+            "opening_date_source",
+            "closing_date_source",
+            "abandon_date_source",
+            "date_launched_source",
+        ),
+    )
+
+    identifiers = validate_positive_integers(
+        row,
+        (
+            "auction_id",
+            "building_id",
+            "location_id",
+            "auction_type_id",
+        ),
+    )
+
+    validate_building_scope(
+        building_id=identifiers["building_id"],
+        target_building_ids=target_building_ids,
+    )
+
+    boolean_values = validate_boolean_fields(
+        row,
+        (
+            "allow_transfers_source",
+            "free_transfers_source",
+        ),
+    )
+
+    timing_values = validate_nonnegative_integers(
+        row,
+        (
+            "stagger_close_seconds",
+            "extension_window_seconds",
+            "time_extension_seconds",
+        ),
+    )
+
+    # Validate the timestamp before including the original 
+    # UTC inside the auction value
+    parse_utc_timestamp(
+        row["response_collected_at_utc"],
+        "response_collected_at_utc",
+    )
+
+    return {
+        "auction_id": identifiers["auction_id"],
+        "auction_number": text_values["auction_number"],
+        "collection_run_id": processed_run_id,
+        "response_collected_at_utc": row["response_collected_at_utc"],
+
+        "scheduled_open_at_local": local_timestamps[
+            "opening_date_source"
+        ],
+        "scheduled_close_at_local": local_timestamps[
+            "closing_date_source"
+        ],
+        "launched_at_local": local_timestamps[
+            "date_launched_source"
+        ],
+        "pickup_deadline_at_local": local_timestamps[
+            "abandon_date_source"
+        ],
+
+        "building_id": identifiers["building_id"],
+        "location_id": identifiers["location_id"],
+        "auction_type_id": identifiers["auction_type_id"],
+
+        "allows_transfers": boolean_values["allow_transfers_source"],
+        "has_free_transfers": boolean_values["free_transfers_source"],
+
+        # Unpack directly, since the validated timing fields already 
+        # have their processed names.
+        **timing_values,
+    }
+
 # ----------------------------------------------------------------------
 # IMPORT_AUCTIONS
 # ----------------------------------------------------------------------
 
 def import_auctions(
-    source, 
-    target, 
-    database_path, 
-    run_id_map, 
-    *, 
+    source,
+    target,
+    database_path,
+    run_id_map,
+    *,
     excluded_auction_ids,
 ):
+    """Read eligible staging auctions and upsert their processed values."""
+
     source_db = Path(database_path).name
     imported_count = 0
+
+    building_scope_by_run = get_building_scope_by_run(source)
 
     stmt = (
         select(staging_auctions)
         .where(
-            staging_auctions.c.auction_id.not_in(excluded_auction_ids)
+            staging_auctions.c.auction_id.not_in(
+                excluded_auction_ids
+            )
         )
         .order_by(staging_auctions.c.auction_id)
     )
@@ -96,92 +222,40 @@ def import_auctions(
         auction_id = row["auction_id"]
         source_run_id = row["collection_run_id"]
 
-        if source_run_id not in run_id_map:
-            raise ValueError(
-                f"{source_db}, auction {auction_id}: "
-                f"no processed mapping for collection run {source_run_id}"
-            )
-
         try:
-
-            validate_nonempty_text(row, ("auction_number",))
-            auction_number = row["auction_number"].strip()
-
-            timestamps = parse_utc_timestamp_fields(
-                row,
-                (
-                    "opening_date_source",
-                    "closing_date_source",
-                ),
-            )
-            opened_utc = timestamps["opening_date_source"]
-            closed_utc = timestamps["closing_date_source"]
-
-            # Validate the source text timestamps before comparing their order.
-            if closed_utc < opened_utc:
-                raise ValueError("Scheduled close precedes scheduled opening")
-
-            if opened_utc >= datetime.now(timezone.utc):
-                raise ValueError("Scheduled opening must be before the current time")
-
-            if closed_utc >= datetime.now(timezone.utc):
-                raise ValueError("Scheduled closing must be before the current time")
-
-            # Calls parse_utc_timestamp internally to validate the UTC timestamp
-            # before reurning the adjusted timestamp in Henderson time.
-            local_timestamps = normalize_henderson_timestamp_fields(
-                row,
-                (
-                    "opening_date_source",
-                    "closing_date_source",
-                    "abandon_date_source",
-                    "date_launched_source",
+            if source_run_id not in run_id_map:
+                raise ValueError(
+                    "no processed mapping for collection run "
+                    f"{source_run_id}"
                 )
-            )
 
-            opened_local = local_timestamps["opening_date_source"]
-            closed_local = local_timestamps["closing_date_source"]
-
-            pickup_deadline_local = local_timestamps["abandon_date_source"]
-            launched_local = local_timestamps["date_launched_source"]
-
-            # Keep these required identifiers available for scope and grouping.
-            identifiers = validate_positive_integers(
+            auction_values = prepare_auction_values(
                 row,
-                ("building_id", "location_id"),
+                processed_run_id=run_id_map[source_run_id],
+                target_building_ids=building_scope_by_run[
+                    source_run_id
+                ],
             )
-
-            parse_utc_timestamp(
-                row["response_collected_at_utc"],
-                "response_collected_at_utc",
-            )
-
-            auction_values = {
-                "auction_number": auction_number, 
-                "collection_run_id": run_id_map[source_run_id],
-                "response_collected_at_utc": row["response_collected_at_utc"],
-                "scheduled_open_at_local": local_timestamps["opening_date_source"],
-                "scheduled_close_at_local": local_timestamps["closing_date_source"],
-                "launched_at_local": local_timestamps["date_launched_source"],
-                "pickup_deadline_at_local": local_timestamps["abandon_date_source"],
-                "building_id": identifiers["building_id"],
-                "location_id": identifiers["location_id"],
-            }
 
         except ValueError as exc:
             raise ValueError(
                 f"{source_db}, auction {auction_id}: {exc}"
             ) from exc
 
-        # Insert a new auction or refresh the existing row with this ID.
+        # Preserve the auction's primary key when updating an existing row.
+        update_values = {
+            field: value
+            for field, value in auction_values.items()
+            if field != "auction_id"
+        }
+
         upsert = insert(processed_auctions).values(
-            auction_id=auction_id,
-            **auction_values,
+            **auction_values
         )
 
         upsert = upsert.on_conflict_do_update(
             index_elements=[processed_auctions.c.auction_id],
-            set_=auction_values,
+            set_=update_values,
         )
 
         target.execute(upsert)
@@ -217,7 +291,6 @@ def verify_auction_import(
         )
         .where(processed_runs.c.source_db == source_db)
     ).scalars()
-
 
     verify_keys_match(
         expected_ids,

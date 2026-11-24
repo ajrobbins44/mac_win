@@ -5,12 +5,13 @@ run_staging_audits.py controls which databases are audited
 when running the staging audit process.
 
 This script helps decide which rules to adopt for processing staging data.
+
+Includes shared lot-field comparison, disagreement sample, missing detail, 
+referential integrity, and bid-record count audits.
 """
 
 from sqlalchemy.engine import Connection
 from sqlalchemy import Integer, text
-from pathlib import Path
-from typing import Any
 
 from sqlalchemy import (
     create_engine,
@@ -21,7 +22,6 @@ from sqlalchemy import (
     and_,
 )
 
-import database
 from database.staging_tables import (
     staging_auctions,
     staging_lot_summaries,
@@ -33,16 +33,6 @@ from database.staging_tables import (
 from processing.constants import(
     STAGING_DATABASES,
 )
-
-# ---------------------------------------------------------
-# QUOTE_IDENTIFIER
-# ---------------------------------------------------------
-
-def quote_identifier(identifier: str) -> str:
-    """Return the identifier quoted for use in SQL queries."""
-    
-    # Uses the standard way to escape a quote within a quoted identifier.
-    return '"' + identifier.replace('"', '""') + '"'
 
 # ---------------------------------------------------------
 # AUDIT_SHARED_LOT_FIELDS
@@ -60,18 +50,18 @@ def audit_shared_lot_fields(
     NULL differences are reported separately from value mismatches.
     """
 
-    # Create SQLAlchemy aliases for the two tables. These prevent
-    # mismatches when column names are the same in both tables.
+    # Create aliases to prevent mismatches when column 
+    # names are the same in both tables.
     summaries = staging_lot_summaries.alias("s")
     details = staging_lot_details.alias("d")
 
     # Validate all shared fields across both tables before querying.
-    # Fails early only if both tables are missing the shared field.
     for field in shared_fields:
         if (
             field not in summaries.c
             or field not in details.c
         ):
+            # Not shared if just one field is nonempty.
             raise ValueError(
                 f"Shared field '{field}' is not present in both "
                 "staging_lot_summaries and staging_lot_details."
@@ -87,8 +77,7 @@ def audit_shared_lot_fields(
         summary_col = summaries.c[field]
         detail_col = details.c[field]
 
-        # Each CASE statement returns 1 when field values match and 0
-        # otherwise. SUM(CASE) will count the number of matching or mismatching rows.
+        # Each CASE statement returns either 1 when field values match or 0
         statement = (
             select(
                 func.count().label("compared_lots"),
@@ -170,7 +159,7 @@ def audit_shared_lot_fields(
                 "compared_lots": int(row.compared_lots),
 
                 # SUM over an empty join can be null, 
-                # so use 0 in that case instead.
+                # so use 0 in that case.
                 "match_count": int(row.match_count or 0),
                 "mismatch_count": int(row.mismatch_count or 0),
                 "summary_only_count": int(
@@ -186,43 +175,6 @@ def audit_shared_lot_fields(
         )
 
     return results
-
-# ---------------------------------------------------------
-# CLASSIFY_COLUMN
-# ---------------------------------------------------------
-
-def classify_column(
-        row_count: int,
-        non_null_count: int,
-        distinct_non_null_count: int,
-        null_count: int,
-) -> str:
-    """Classify column variability without treating NULL as a value.
-    
-    A column can have a single observed non-null value but still have
-    missing data. This is different from a strictly constant column.
-    """
-
-    # Check for empty table first. No observed values means it
-    # cannot be classified as constant or variable.
-    if row_count == 0:
-        return "empty_table"
-
-    # All rows exist, but every value in the column is NULL.
-    elif non_null_count == 0:
-        return "all_null"
-
-    # Only 1 distinct non-null value observed.
-    elif distinct_non_null_count == 1:
-        # Check if there's complete coverage of the one non-null value.
-        if non_null_count == row_count:
-            return "strict_constant"
-        # If not, the column is constant only when the value is present.
-        return "constant_when_present"
-
-    else:
-        # More than one distinct non-null value observed.
-        return "variable_with_nulls" if null_count > 0 else "variable"
 
 # ---------------------------------------------------------
 # SAMPLE_SHARED_FIELD_DISAGREEMENTS
@@ -277,75 +229,6 @@ def sample_shared_field_disagreements(
         dict(row)
         for row in conn.execute(statement).mappings()
     ]
-
-# ---------------------------------------------------------
-# AUDIT_COLUMN_PROFILES
-# ---------------------------------------------------------
-
-def audit_column_profiles(
-        conn: Connection,
-        database_name: str,
-        table_name: str,
-        columns: list,
-        row_count: int,
-)-> list[dict]:
-    """Profile NULL coverage and distinct-value counts for every column.
-
-    The audit is descriptive: it does not assume columns are constant.
-    It returns one dictionary per column for later reporting.
-    """
-    
-    audit_results = []
-
-    quoted_table_name = quote_identifier(table_name)
-
-    for column in columns:
-
-        # Accept either names from SQLAlchemy inspect().get_columns()
-        # after extraction, or PRAGMA table_info() tuples (name at index 1).
-        column_name = column if isinstance(column, str) else column[1]
-        quoted_column_name = quote_identifier(column_name)
-
-        # COUNT(column) ignores NULL; COUNT(DISTINCT column) counts
-        # distinct non-NULL values. Row count is supplied by the runner.
-        result = conn.execute(
-            text(
-                f"""
-                SELECT
-                    COUNT({quoted_column_name}),
-                    COUNT(DISTINCT {quoted_column_name})
-                FROM {quoted_table_name}
-                """
-            )
-        ).one()
-
-        non_null_count = result[0]
-        distinct_non_null_count = result[1]
-
-        # Derive missingness without fetching the underlying data rows.
-        null_count = row_count - non_null_count
-
-        classification = classify_column(
-            row_count=row_count,
-            non_null_count=non_null_count,
-            distinct_non_null_count=distinct_non_null_count,
-            null_count=null_count,
-        )
-
-        audit_results.append(
-            {
-                "database_name": database_name,
-                "table_name": table_name,
-                "column_name": column_name,
-                "row_count": row_count,
-                "non_null_count": non_null_count,
-                "null_count": null_count,
-                "distinct_non_null_count": distinct_non_null_count,
-                "classification": classification,
-            }
-        )
-
-    return audit_results
 
 # ---------------------------------------------------------
 # FIND_SUMMARIES_WITHOUT_DETAILS
@@ -571,30 +454,4 @@ def audit_bid_record_counts(
     return {
         "histories_checked": int(row.histories_checked),
         "bid_count_mismatches": int(row.count_mismatches),
-    }
-
-# ---------------------------------------------------------
-# AUDIT_AUCTION_ID_OVERLAP
-# ---------------------------------------------------------
-
-def audit_auction_id_overlap(auctions_by_database: dict[str, list]):
-
-    sources_by_auction_id = {}
-
-    for database_name, auctions in auctions_by_database.items():
-        for auction in auctions:
-            auction_id = auction["auction_id"]
-
-            # Either gets the existing sources for this auction_id 
-            # or creates a new empty dict.
-            sources = sources_by_auction_id.setdefault(auction_id, {})
-
-            # Populate the nested dictionary with the database name as the key
-            # and the auction number as the value.
-            sources[database_name] = auction["auction_number"]
-
-    return {
-        auction_id: sources
-        for auction_id, sources in sorted(sources_by_auction_id.items())
-        if len(sources) > 1
     }

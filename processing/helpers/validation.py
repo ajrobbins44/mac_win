@@ -1,10 +1,39 @@
 
+# ----------------------------------------------------------------------
+# VALIDATE_BOOLEAN
+# ----------------------------------------------------------------------
+
+def validate_boolean(value, field: str) -> int:
+    """Require a Boolean or integer 0/1 and return integer 0/1."""
+
+    # Check the type explicitly so floats such as 1.0 are rejected.
+    if type(value) not in (bool, int) or value not in (0, 1):
+        raise ValueError(
+            f"{field}: expected a Boolean or integer 0/1, "
+            f"got {value!r}"
+        )
+
+    return int(value)
+
+# ----------------------------------------------------------------------
+# VALIDATE_BOOLEAN_FIELDS
+# ----------------------------------------------------------------------
+
+def validate_boolean_fields(row, fields) -> dict[str, int]:
+    """Validate the specified Boolean fields and return integer 0/1 values."""
+
+    return {
+        field: validate_boolean(row[field], field)
+        for field in fields
+    }
+
 # ---------------------------------------------------------
 # VALIDATE_POSITIVE_INTEGERS
 # ---------------------------------------------------------
 
 def validate_positive_integers(row, fields) -> dict[str, int]:
     """Return the specified fields after validating positive integer values."""
+
     validated = {}
 
     for field in fields:
@@ -20,17 +49,45 @@ def validate_positive_integers(row, fields) -> dict[str, int]:
     return validated
 
 # ---------------------------------------------------------
-# VALIDATE_NONEMPTY_TEXT
+# VALIDATE_NONNEGATIVE_INTEGERS
 # ---------------------------------------------------------
 
-def validate_nonempty_text(row, fields) -> None:
-    """Require each specified field to contain text beyond whitespace."""
+def validate_nonnegative_integers(row, fields) -> dict[str, int]:
+    """Return the specified fields after validating non-negative integer values."""
+    
+    validated = {}
+
     for field in fields:
         value = row[field]
+
+        if type(value) is not int or value < 0:
+            raise ValueError(
+                f"{field} must be a non-negative integer, got {value!r}"
+            )
+
+        validated[field] = value
+
+    return validated
+
+# ---------------------------------------------------------
+# VALIDATE_NONEMPTY_TEXT_FIELDS
+# ---------------------------------------------------------
+
+def validate_nonempty_text_fields(row, fields) -> dict[str, str]:
+    """Return trimmed text values, rejecting missing or blank text."""
+
+    validated = {}
+
+    for field in fields:
+        value = row[field]
+
         if not isinstance(value, str) or not value.strip():
             raise ValueError(
                 f"{field} must contain nonempty text, got {value!r}"
             )
+        validated[field] = value.strip()
+
+    return validated
         
 # ---------------------------------------------------------
 # VERIFY_KEYS_MATCH

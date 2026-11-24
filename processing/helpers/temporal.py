@@ -1,5 +1,5 @@
 import re
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from zoneinfo import ZoneInfo
 
 # Require UTC timestamps with exactly three millisecond digits and a trailing Z.
@@ -22,6 +22,7 @@ def parse_utc_timestamp(value, field):
     if not isinstance(value, str) or not re.fullmatch(UTC_TIMESTAMP, value):
         raise ValueError(f"{field}: expected YYYY-MM-DDTHH:MM:SS.sssZ, got {value!r}")
     try:
+        # Useful step if timestamps need to be compared or converted.
         return datetime.fromisoformat(value)
     except ValueError:
         raise ValueError(f"{field}: invalid timestamp {value!r}")
@@ -36,6 +37,46 @@ def parse_utc_timestamp_fields(row, fields) -> dict[str, datetime]:
         field: parse_utc_timestamp(row[field], field)
         for field in fields
     }
+
+# ----------------------------------------------------------------------
+# VALIDATE_PAST_TIMESTAMP_RANGE
+# ----------------------------------------------------------------------
+
+def validate_past_timestamp_range(
+    row,
+    start_field: str,
+    end_field: str,
+    *,
+    reference_time=None,
+) -> dict[str, datetime]:
+    """Parse UTC timestamps and require start <= end < reference time."""
+
+    if reference_time is None:
+        reference_time = datetime.now(timezone.utc)
+
+    if reference_time.utcoffset() is None:
+        raise ValueError("reference_time must include a time-zone offset")
+
+    timestamps = parse_utc_timestamp_fields(
+        row,
+        (start_field, end_field),
+    )
+
+    started = timestamps[start_field]
+    ended = timestamps[end_field]
+
+    if ended < started:
+        raise ValueError(
+            f"{end_field} precedes {start_field}"
+        )
+
+    for field, timestamp in timestamps.items():
+        if timestamp >= reference_time:
+            raise ValueError(
+                f"{field} must be before the reference time"
+            )
+
+    return timestamps
 
 # ----------------------------------------------------------------------
 # PARSE_CALENDAR_DATE
@@ -94,3 +135,4 @@ def normalize_henderson_timestamp_fields(row, fields) -> dict[str, str]:
         field: normalize_henderson_timestamp(row[field], field)
         for field in fields
     }
+
