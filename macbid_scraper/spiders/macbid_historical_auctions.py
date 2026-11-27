@@ -1,6 +1,6 @@
+import json
 from datetime import date, datetime, timezone
 from typing import Any, cast
-from itertools import islice
 from urllib.parse import quote, urlencode
 from pathlib import Path
 
@@ -23,6 +23,7 @@ from scripts.generate_auction_candidates import (
     generate_auction_candidates,
 )
 
+from processing.constants import STAGING_DATABASES 
 from config import PROJECT_ROOT, BASE_URL
 
 # Must include start and end dates in the same month
@@ -74,7 +75,22 @@ class MacbidHistoricalAuctionsSpider(Spider):
     # START
     # ---------------------------------------------------------
     async def start(self):
-        """Generate candidate auction numbers and yield Requests for them."""
+        """Either generate candidate auction numbers and yield 
+        Requests for them, or launch a recovery request.
+        """
+
+        # Crawls with a recovery_file attribute should only execute
+        # lot detail requests to recover missing lot detail data.
+        if getattr(self, "recovery_file", None):
+            for record in self.recovery_records:
+                self.crawler.stats.inc_value(
+                    "recovery/detail_requests_scheduled"
+                )
+
+                yield self.make_lot_detail_recovery_request(record)
+
+            # Don't continue into normal historical auction collection
+            return
 
         candidates = generate_auction_candidates(
             start_date=self.start_date,
@@ -735,18 +751,6 @@ class MacbidHistoricalAuctionsSpider(Spider):
                 lot_summary_item["lot_number"],
             )
 
-            """
-            self.logger.info(
-                "Lot-detail request scheduled | "
-                f"auction_number={auction_number} | "
-                f"auction_id={auction_id} | "
-                f"page_number={page_number} | "
-                f"lot_position={lot_position} | "
-                f"lot_number={lot_number} | "
-                f"lot_id={lot_id}"
-            )
-            """
-
             # Schedule Endpoint 3 for this lot.
             self.crawler.stats.inc_value(
                 "macbid/lot_detail_requests_scheduled"
@@ -767,16 +771,6 @@ class MacbidHistoricalAuctionsSpider(Spider):
                 lot_id=lot_id,
             )
 
-        """
-        self.logger.info(
-            "Auction page collected | "
-            f"auction_number={auction_number} | "
-            f"auction_id={auction_id} | "
-            f"page={page_number} | "
-            f"lots_returned={len(lots)}" 
-        )
-        """
-        
         returned_lot_count = len(lots)
 
         if returned_lot_count < self.auction_page_size:
@@ -1477,16 +1471,6 @@ class MacbidHistoricalAuctionsSpider(Spider):
             "macbid/lot_detail_items_yielded"
         )
 
-        """
-        self.logger.info(
-            "Lot detail collected | "
-            f"auction_number={expected_auction_number} | "
-            f"auction_id={expected_auction_id} | "
-            f"lot_number={expected_lot_number} | "
-            f"lot_id={expected_lot_id}"
-        )
-        """
-
         yield lot_detail_item
 
     # ---------------------------------------------------------
@@ -1772,3 +1756,235 @@ class MacbidHistoricalAuctionsSpider(Spider):
             bid_items.append(bid_item)
 
         return history_item, bid_items
+
+    # ----------------------------------------------------------------------
+    # LOAD_LOT_DETAIL_RECOVERY_RECORDS
+    # ----------------------------------------------------------------------
+
+    def load_lot_detail_recovery_records(
+        self,
+        recovery_file,
+        database_name,
+    ):
+        """Validate recovery records and select their database destination."""
+
+        # Resolve the explicitly selected database through configuration.
+        if database_name not in STAGING_DATABASES:
+            raise ValueError(
+                f"Unknown recovery database: {database_name!r}"
+            )
+
+        database_path = Path(
+            STAGING_DATABASES[database_name]
+        ).resolve()
+
+        if not database_path.is_file():
+            raise FileNotFoundError(
+                f"Recovery database not found: {database_path}"
+            )
+
+        # Load the recovery file containing all identifiers generated 
+        # and saved in the processing.recovery module.
+        with Path(recovery_file).open(
+            "r",
+            encoding="utf-8",
+        ) as source:
+            records = json.load(source)
+
+        if not isinstance(records, list):
+            raise ValueError(
+                "The recovery file must contain a JSON list"
+            )
+
+        required_fields = (
+            "database_name",
+            "source_db",
+            "auction_number",
+            "auction_id",
+            "lot_number",
+            "lot_id",
+            "source_collection_run_id",
+        )
+
+        selected_records = []
+
+        # Validate the file before scheduling any requests.
+        for record_number, record in enumerate(records, start=1):
+
+            if not isinstance(record, dict):
+                raise ValueError(
+                    f"Recovery record {record_number} "
+                    "must be a JSON object"
+                )
+
+            missing_fields = [
+                field
+                for field in required_fields
+                if field not in record
+            ]
+
+            if missing_fields:
+                raise ValueError(
+                    f"Recovery record {record_number} "
+                    f"is missing fields: {missing_fields}"
+                )
+
+            # Skip records belonging to a different database than
+            # the target database
+            if record["database_name"] != database_name:
+                continue
+
+            # Prevent a mislabeled record from being sent to this database.
+            if record["source_db"] != database_path.name:
+                raise ValueError(
+                    f"Recovery record {record_number} names "
+                    f"{record['source_db']!r}, but "
+                    f"{database_name!r} maps to "
+                    f"{database_path.name!r}"
+                )
+
+            selected_records.append(record)
+
+        if not selected_records:
+            raise ValueError(
+                f"No recovery records found for {database_name}"
+            )
+
+        # Create these attributes on the running spider once validation
+        # is successful
+        self.recovery_database_path = database_path
+        self.recovery_records = selected_records
+
+        return selected_records
+
+    # ----------------------------------------------------------------------
+    # MAKE_LOT_DETAIL_RECOVERY_REQUEST
+    # ----------------------------------------------------------------------
+
+    def make_lot_detail_recovery_request(
+        self,
+        record,
+    ) -> Request:
+        """Build one lot detail recovery request using the existing 
+        scraper's conventions.
+        """
+
+        request = self.make_lot_detail_request(
+            auction_number=record["auction_number"],
+            auction_id=record["auction_id"],
+            lot_number=record["lot_number"],
+            lot_id=record["lot_id"],
+        )    
+
+        return request.replace(
+            callback=self.handle_lot_detail_recovery_response,
+            errback=self.handle_recovery_failure,
+            meta={
+                **request.meta,
+                "recovery_type": "lot_detail",
+                "recovery_database_name": record["database_name"],
+                "recovery_lot_id": record["lot_id"],
+            },
+        )
+
+    # ----------------------------------------------------------------------
+    # MAKE_BID_HISTORY_RECOVERY_REQUEST
+    # ----------------------------------------------------------------------
+
+    def make_bid_history_recovery_request(
+        self,
+        *,
+        lot_id,
+        database_name,
+    ) -> Request:
+        """Build one bid history recovery request using the existing 
+        scraper's conventions.
+        """
+
+        request = self.make_bid_history_request(
+            lot_id=lot_id,
+        )    
+
+        return request.replace(
+            callback=self.handle_bid_history_recovery_response,
+            errback=self.handle_recovery_failure,
+            meta={
+                **request.meta,
+                "recovery_type": "bid_history",
+                "recovery_database_name": database_name,
+                "recovery_lot_id": lot_id,
+            },
+        )
+
+    # ----------------------------------------------------------------------
+    # HANDLE_LOT_DETAIL_RECOVERY_RESPONSE
+    # ----------------------------------------------------------------------
+
+    def handle_lot_detail_recovery_response(
+        self,
+        response: Response,
+        expected_auction_number: str,
+        expected_auction_id: int,
+        expected_lot_number: str,
+        expected_lot_id: int,
+    ):
+        """Process a recovery response using the existing detail parser,
+        then schedule it's bid-history recovery.
+        """
+
+        yield from self.parse_lot_detail(
+            response=response,
+            expected_auction_number=expected_auction_number,
+            expected_auction_id=expected_auction_id,
+            expected_lot_number=expected_lot_number,
+            expected_lot_id=expected_lot_id,
+        )
+
+        yield self.make_bid_history_recovery_request(
+            lot_id=expected_lot_id,
+            database_name=response.meta["recovery_database_name"],
+        )
+
+    # ----------------------------------------------------------------------
+    # HANDLE_BID_HISTORY_RECOVERY_RESPONSE
+    # ----------------------------------------------------------------------
+
+    def handle_bid_history_recovery_response(
+        self,
+        response: Response,
+        expected_lot_id: int,
+    ):
+        """Yield the recovered history and its bid events through the existing parser."""
+
+        yield from self.parse_bid_history(
+            response=response,
+            expected_lot_id=expected_lot_id,
+        )
+            
+    # ----------------------------------------------------------------------
+    # HANDLE_RECOVERY_FAILURE
+    # ----------------------------------------------------------------------
+
+    def handle_recovery_failure(self, failure):
+        """Log a failed recovery request and increment its failure count."""
+
+        request = failure.request
+
+        recovery_type = request.meta["recovery_type"]
+        database_name = request.meta["recovery_database_name"]
+        lot_id = request.meta["recovery_lot_id"]
+
+        self.logger.error(
+            "Recovery request failed | type=%s | database=%s | "
+            "lot_id=%s | url=%s | error=%s",
+            recovery_type,
+            database_name,
+            lot_id,
+            request.url,
+            failure.getErrorMessage(),
+        )
+
+        self.crawler.stats.inc_value(
+            f"recovery/{recovery_type}_request_failures"
+        )
+                

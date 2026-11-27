@@ -1,5 +1,6 @@
 import json
 from pathlib import Path
+from datetime import datetime, timezone
 from sqlalchemy import select
 from sqlalchemy.dialects.sqlite import insert
 
@@ -93,6 +94,7 @@ def prepare_auction_values(
     *,
     processed_run_id,
     target_building_ids,
+    reference_time,
 ):
     """Validate and transform one staging auction into processed values."""
 
@@ -107,6 +109,7 @@ def prepare_auction_values(
         row,
         start_field="opening_date_source",
         end_field="closing_date_source",
+        reference_time=reference_time,
     )
 
     local_timestamps = normalize_henderson_timestamp_fields(
@@ -228,6 +231,7 @@ def import_auctions(
                     "no processed mapping for collection run "
                     f"{source_run_id}"
                 )
+            reference_time = datetime.now(timezone.utc)
 
             auction_values = prepare_auction_values(
                 row,
@@ -235,6 +239,7 @@ def import_auctions(
                 target_building_ids=building_scope_by_run[
                     source_run_id
                 ],
+                reference_time=reference_time,
             )
 
         except ValueError as exc:

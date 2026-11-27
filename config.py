@@ -42,3 +42,13 @@ STAGING_DATABASE_PATHS: dict [
     )
     for month in range(1, 13)
 }
+
+"""
+STAGING_DATABASE_PATHS = {
+    **STAGING_DATABASE_PATHS,
+    1: Path(
+        "/Users/AmberRobbins/mac_win/runtime/recovery/pilot/"
+        "macbid_staging_01.sqlite"
+    ),
+}
+"""

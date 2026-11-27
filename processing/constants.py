@@ -1,4 +1,5 @@
 from datetime import date
+from pathlib import Path
 
 from config import (
     STAGING_DATABASE_PATHS,
@@ -10,7 +11,20 @@ STAGING_DATABASES = {
     "month_03": STAGING_DATABASE_PATHS[3],
     "month_04": STAGING_DATABASE_PATHS[4],
     "month_05": STAGING_DATABASE_PATHS[5],
+    "month_06": STAGING_DATABASE_PATHS[6],
 }
+
+"""
+RECOVERY_PILOT_PATH = Path(
+    "/Users/AmberRobbins/mac_win/runtime/recovery/pilot/"
+    "macbid_staging_01.sqlite"
+)
+
+STAGING_DATABASES = {
+    **STAGING_DATABASES,
+    "month_01": RECOVERY_PILOT_PATH,
+}
+"""
 
 EXCLUDED_AUCTION_DATES = {
     "macbid_staging_01.sqlite": date(2026, 2, 1),
@@ -36,6 +50,8 @@ TABLES_TO_PROCESS_PARTIAL = (
 # Excludes lot_id because it is the join key, not a comparison field.
 SHARED_LOT_FIELDS = (
     "auction_id",
+    "lot_id",
+    "collection_run_id",
     "lot_number",
     "inventory_id",
     "product_upc",

@@ -37,7 +37,9 @@ from .items import (
 
 from config import STAGING_DATABASE_PATHS
 
-
+# ---------------------------------------------------------
+# UTC_NOW_TEXT
+# ---------------------------------------------------------
 def utc_now_text() -> str:
     """Return the current UTC time as an ISO format string."""
    
@@ -50,6 +52,9 @@ def utc_now_text() -> str:
         "Z"
     )
 
+# ---------------------------------------------------------
+# STAGING SQLITE PIPELINE
+# ---------------------------------------------------------
 class StagingSQLitePipeline:
     """Pipeline for processing privacy-minimized source records 
     in Staging SQLite DB.
@@ -74,7 +79,10 @@ class StagingSQLitePipeline:
         self.database_path: Path | None = None
         self.engine: Engine | None = None
         self.collection_run_id: int | None = None
-    
+
+    # ---------------------------------------------------------
+    # FROM_CRAWLER
+    # ---------------------------------------------------------
     @classmethod
     def from_crawler(cls, crawler):
         """Create an instance of the pipeline from a Scrapy crawler."""
@@ -103,7 +111,9 @@ class StagingSQLitePipeline:
 
         return pipeline
 
-    
+    # ---------------------------------------------------------
+    # REQUIRE_ENGINE
+    # ---------------------------------------------------------
     def require_engine(self) -> Engine:
     
         if self.engine is None:
@@ -112,7 +122,10 @@ class StagingSQLitePipeline:
                 "open_spider() must run before this method is called. "
             )
         return self.engine
-    
+
+    # ---------------------------------------------------------
+    # REQUIRE_COLLECTION_RUN_ID
+    # ---------------------------------------------------------
     def require_collection_run_id(self) -> int:
 
         if self.collection_run_id is None:
@@ -121,13 +134,16 @@ class StagingSQLitePipeline:
                 "open_spider() must run before this method is called. "
             )
         return self.collection_run_id
-    
+
+    # ---------------------------------------------------------
+    # OPEN_SPIDER
+    # ---------------------------------------------------------
     def open_spider(self, spider):
 
         start_date = spider.start_date
         end_date = spider.end_date
 
-        # Validate the provided date range
+        # Validate the provided date range.
         if end_date < start_date:
             raise RuntimeError(
                 "The target end date cannot occur "
@@ -147,26 +163,56 @@ class StagingSQLitePipeline:
                 f"end_date={end_date}"
             )
 
-        collection_month = (
-        start_date.month
-    )
+        collection_month = start_date.month
 
-        database_path = (
-            self.database_paths.get(
-                collection_month
-            )
+        recovery_file = getattr(
+            spider,
+            "recovery_file",
+            None,
         )
 
-        if database_path is None:
-            raise RuntimeError(
-                "No staging database path is "
-                "configured for collection month "
-                f"{collection_month:02d}."
+        recovery_database_name = getattr(
+            spider,
+            "recovery_database_name",
+            None,
+        )
+
+        # ------------------------------------------------------------------
+        # SELECT THE DATABASE
+        # ------------------------------------------------------------------
+
+        if recovery_file or recovery_database_name:
+
+            if not recovery_file or not recovery_database_name:
+                raise ValueError(
+                    "Recovery requires both recovery_file "
+                    "and recovery_database_name"
+                )
+
+            spider.load_lot_detail_recovery_records(
+                recovery_file=recovery_file,
+                database_name=recovery_database_name,
             )
 
-        database_directory = (
-        database_path.parent
-    )
+            database_path = spider.recovery_database_path
+
+        else:
+            database_path = self.database_paths.get(
+                collection_month
+            )
+
+            if database_path is None:
+                raise RuntimeError(
+                    "No staging database path is "
+                    "configured for collection month "
+                    f"{collection_month:02d}."
+                )
+
+        # ------------------------------------------------------------------
+        # SHARED INITIALIZATION: RUNS FOR BOTH MODES
+        # ------------------------------------------------------------------
+
+        database_directory = database_path.parent
 
         if not database_directory.is_dir():
             raise RuntimeError(
@@ -176,8 +222,6 @@ class StagingSQLitePipeline:
                 f"directory={database_directory}"
             )
 
-        # Because the monthly databases are initialized
-        # beforehand, a missing file indicates a setup error.
         if not database_path.is_file():
             raise RuntimeError(
                 "The selected staging database has "
@@ -185,27 +229,29 @@ class StagingSQLitePipeline:
                 f"database={database_path}"
             )
 
-        # Retain the selected path for logging and shutdown.
         self.database_path = database_path
 
         spider.logger.info(
             "COLLECTION_TARGET | "
             f"start_date={start_date} | "
             f"end_date={end_date} | "
-            f"collection_month="
-            f"{collection_month:02d} | "
+            f"collection_month={collection_month:02d} | "
             f"database={database_path}"
         )
-            
-        self.engine = create_staging_engine(self.database_path)
-        
+
+        self.engine = create_staging_engine(
+            self.database_path
+        )
+
         run_values = {
             "started_at_utc": utc_now_text(),
             "ended_at_utc": None,
 
-            "target_start_date": spider.start_date.isoformat(),
-            "target_end_date": spider.end_date.isoformat(),
-            "target_building_ids": json.dumps(sorted(spider.target_building_ids)),
+            "target_start_date": start_date.isoformat(),
+            "target_end_date": end_date.isoformat(),
+            "target_building_ids": json.dumps(
+                sorted(spider.target_building_ids)
+            ),
 
             "scraper_version": self.scraper_version,
             "schema_version": self.schema_version,
@@ -216,26 +262,31 @@ class StagingSQLitePipeline:
 
         with self.engine.begin() as conn:
             result = conn.execute(
-                collection_runs.insert().values(**run_values)
+                collection_runs.insert().values(
+                    **run_values
+                )
             )
 
-            # Returns a tuple of values (to support composite primary keys)
             primary_key = result.inserted_primary_key
 
-            if primary_key is None:
+            if primary_key is None or primary_key[0] is None:
                 raise RuntimeError(
-                    "SQLite did not return a primary key for the inserted row."
+                    "SQLite did not return a primary key "
+                    "for the inserted row."
                 )
 
-            # Extract the collection run ID from the tuple
             self.collection_run_id = int(primary_key[0])
 
         spider.logger.info(
-            "started collection run: %s", self.collection_run_id
+            "started collection run: %s",
+            self.collection_run_id,
         )
 
         self.log_request_policy(spider)
 
+    # ---------------------------------------------------------
+    # INSERT_SOURCE_RECORD
+    # ---------------------------------------------------------
     def insert_source_record(
             self,
             item,
@@ -291,6 +342,9 @@ class StagingSQLitePipeline:
         with engine.begin() as conn:
             conn.execute(statement)
 
+    # ---------------------------------------------------------
+    # PROCESS_ITEM
+    # ---------------------------------------------------------
     def process_item(self, item, spider):
         """Send the item to its source-aligned staging table."""
 
@@ -347,6 +401,9 @@ class StagingSQLitePipeline:
 
         return item
 
+    # ---------------------------------------------------------
+    # ON_CLOSE_SPIDER
+    # ---------------------------------------------------------
     def on_close_spider(self, 
         spider,
         reason: str,
@@ -391,6 +448,9 @@ class StagingSQLitePipeline:
         engine.dispose()
         self.engine = None
 
+    # ---------------------------------------------------------
+    # LOG_REQUEST_POLICY
+    # ---------------------------------------------------------
     def log_request_policy(
         self,
         spider,
