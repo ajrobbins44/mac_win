@@ -51,7 +51,6 @@ TABLES_TO_PROCESS_PARTIAL = (
 SHARED_LOT_FIELDS = (
     "auction_id",
     "lot_id",
-    "collection_run_id",
     "lot_number",
     "inventory_id",
     "product_upc",
@@ -70,4 +69,46 @@ SHARED_LOT_FIELDS = (
     "retail_price_source",
     "condition_name",
     "category_name",
+)
+
+LOT_AUCTION_FIELD_COMPARISONS = (
+    {
+        "name": "actual_close_vs_auction_close",
+        "lot_tables": (
+            "staging_lot_summaries",
+            "staging_lot_details",
+        ),
+        "lot_field": "closed_date_source",
+        "auction_field": "closing_date_source",
+        "comparison": "timestamp",
+    },
+    {
+        "name": "expected_close_vs_auction_close",
+        "lot_tables": (
+            "staging_lot_summaries",
+            "staging_lot_details",
+        ),
+        "lot_field": "expected_close_date_source",
+        "auction_field": "closing_date_source",
+        "comparison": "timestamp",
+    },
+    {
+        "name": "lot_location_vs_auction_location",
+        "lot_tables": (
+            "staging_lot_summaries",
+            "staging_lot_details",
+        ),
+        "lot_field": "current_location_id",
+        "auction_field": "location_id",
+        "comparison": "equality",
+    },
+    {
+        "name": "lot_type_vs_auction_type",
+        "lot_tables": (
+            "staging_lot_details",
+        ),
+        "lot_field": "auction_type_source",
+        "auction_field": "auction_type_id",
+        "comparison": "category_mapping",
+    },
 )

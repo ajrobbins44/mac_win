@@ -50,3 +50,39 @@ Notes to document later: response collection timestamps always in utc. All other
 | `staging_auctions.lot_fee_override_source` | — | Omit | — | Constant text `'3'` across audited inputs. Meaning remains unconfirmed and no current use has been established. Preserve in staging. |
 | `staging_auctions.buyers_premium_override_source` | — | Omit | — | NULL in every audited row. Do not interpret absence of an override as absence of a buyer’s premium. |
 | `staging_auctions.total_lots_source` | — | Omit | — | NULL in every audited row. A collected-lot count can be derived separately after lot consolidation and completeness checks. |
+
+## Auction Lots
+
+### Identifiers and Provenance
+
+*"Both" means the field exists in `staging_lot_summaries` and `staging_lot_details`*
+
+| Staging source | Processed destination | Decision | Implementation | Rule |
+|---|---|---|---|---|
+| Both: `lot_id` | `auction_lots.lot_id` | Copy after validation | Planned | Preserve the positive integer lot ID. Consolidate both endpoints into one row per lot. |
+| Both: `auction_id` | `auction_lots.auction_id` | Copy after validation | Planned | Require agreement where both records exist and reference a retained processed auction. Apply auction-scope exclusions to its lots. |
+| Both: `lot_number` | `auction_lots.lot_number` | Copy after validation | Planned | Require nonempty text and preserve leading zeros. Check agreement between sources. |
+| Both: `collection_run_id` | To be decided | Remap provenance | Investigate | Summary and recovered detail may belong to different runs. Preserve enough provenance to locate both source observations; do not require matching run IDs. |
+| Both: `response_collected_at_utc` | — | Omit | — | Preserve endpoint collection timestamps in staging. The auction-level timestamp does not replace their meaning. |
+
+### Shared product and auction fields
+
+| Staging source | Processed destination | Decision | Implementation | Rule |
+|---|---|---|---|---|
+| Both: `inventory_id` | Candidate: `auction_lots.inventory_id` | Investigate | Pending audit | Measure occurrences and mappings against product name, UPC, product ID, and model combinations. Preserve as an identifier if retained. |
+| Both: `product_upc` | Candidate: `auction_lots.product_upc` | Investigate | Pending audit | Preserve as text with leading zeros. Examine missingness and mappings against inventory ID, name, product ID, and model combinations. |
+| Both: `product_name` | Candidate: `auction_lots.product_name` | Investigate | Pending audit | Compare identifier mappings and occurrence patterns. Consider its descriptive/text-feature value separately from its ability to identify repeated products. |
+| Both: `date_created_source` | — | Omit | — | Internal record-creation timestamp; no established processing dependency or prediction-time use. Preserve in staging. |
+| Both: `closed_date_source` | Candidate: `auction_lots.closed_at_local` | Investigate | Pending audit | Compare against parent `staging_auctions.closing_date_source` using parsed instants. Quantify differences before deciding retention. Actual lot closing and scheduled auction closing may represent different events. |
+| Both: `expected_close_date_source` | Candidate: `auction_lots.expected_close_at_local` | Investigate | Pending audit | Compare with actual lot closing and parent auction closing. Establish whether it reflects the original schedule or extensions before using it at prediction time. |
+| Both: `current_location_id` | Candidate: `auction_lots.current_location_id` | Investigate | Pending audit | Compare against parent `staging_auctions.location_id`. Omit from lots if it is established to represent the same fact; retain if lot-level location differences matter. |
+| Both: `is_transferable_source` | `auction_lots.is_transferable` | Normalize | Planned | Normalize documented Boolean values to `0/1`; preserve NULL where unknown. Distinguish lot eligibility from auction-wide transfer rules. |
+| Both: `is_shippable_source` | — | Omit | — | Strict constant `0` across audited inputs. Preserve in staging. |
+| Both: `is_partial_source` | `auction_lots.is_partial` | Normalize | Planned | Normalize Boolean values and investigate consistency with the detail partial note. |
+| Both: `total_bids_source` | `auction_lots.total_bids` | Copy after validation | Planned | Require a nonnegative integer when present. Final outcome/QA field; exclude from earlier-time predictors. |
+| Both: `winning_bid_amount_source` | `auction_lots.winning_bid_amount_cents` | Normalize | Planned | Validate and convert monetary values consistently. Establish NULL/zero/unsold handling. Candidate prediction target. |
+| Both: `unique_bidders_source` | `auction_lots.unique_bidders` | Copy after validation | Planned | Require a nonnegative integer when present. Exclude final counts from earlier-time predictors. |
+| Both: `dimensions_text` | To be decided | Investigate | Pending audit | Establish formats and units before deciding whether to retain text or derive measurements. |
+| Both: `retail_price_source` | `auction_lots.retail_price_cents` | Normalize and resolve | Planned | Compare validated, normalized amounts and apply a documented source-selection rule. Do not automatically select the maximum. |
+| Both: `condition_name` | `auction_lots.condition_name` | Normalize | Planned | Trim and standardize established label variants while preserving meaningful condition distinctions. |
+| Both: `category_name` | `auction_lots.category_name` | Normalize and resolve | Planned | Investigate disagreements and possible taxonomy differences before selecting the canonical category. |
