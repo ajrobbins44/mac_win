@@ -1,6 +1,6 @@
 # Data Dictionary
 
-**Last Updated:** November 09, 2026
+**Last Updated:** December 01, 2026
 **Status:** Initial post-collection schema planning
 **Schema Version:** 0.1
 
@@ -28,16 +28,16 @@ SQLite does not have storage classes that map directly to other Python data type
 
 | Logical value | SQLite type | Storage convention |
 |---|---|---|
-| Identifiers | `INTEGER` or `TEXT` | Numeric identifiers use `INTEGER`, while alphanumeric identifiers use `TEXT`. |
-| Boolean | `INTEGER` | Store `0` for false and `1` for true. |
-| Money | `INTEGER` | Store using the unit defined in the Monetary Value Conventions table. Monetary column names must end in _dollars or _cents to make the stored unit explicit. |
-| Count | `INTEGER` | Store whole-number counts without conversion. |
-| Duration | `INTEGER` | Store durations in the unit named by the column, normally seconds, but potentially milliseconds. |
-| Ratio or rate | `REAL` | Use only for noncurrency calculations such as ratios and averages. |
-| Timestamp | `TEXT` | Store normalized ISO 8601 timestamps with UTC offsets. |
-| Calendar date | `TEXT` | Store as `YYYY-MM-DD`. |
-| Category | `TEXT` | Preserve the source value initially; standardize through documented transformations. |
-| Missing value | `NULL` | Never replace missing values with zero, an empty string, or `"unknown"` unless that value has a distinct documented meaning. |
+| Identifier | `INTEGER` or `TEXT` | Use `INTEGER` for numeric identifiers whose formatting has no meaning. Use TEXT when the identifier contains letters or when its exact character sequence, including leading zeros, must be preserved. |
+| Boolean | `INTEGER` | Store `0` for false and `1` for true. Use `NULL` when the value is missing or unknown, rather than incorrectly interpreting a missing value as false. |
+| Money | `INTEGER` | Store whole-number monetary amounts in the unit specified by the Monetary Value Conventions table. Monetary column names must end in `_dollars` or `_cents`. Always round fractional amounts rather than silently truncating them. |
+| Count | `INTEGER` | Store nonnegative whole numbers. Preserve valid source counts without rescaling. Treat negative or fractional values as validation issues. |
+| Duration | `INTEGER` | Store whole-number durations in the unit identified by the column suffix, such as `_seconds` or `_milliseconds`. Durations must be nonnegative. Fields measuring a difference between two times may contain negative values when their meaning allows it. |
+| Nonmonetary decimal | `REAL` | Store noncurrency values that may contain fractional components, such as ratios, rates, and nonmonetary averages. Document the scale for each field, especially whether percentages use `0–1` (rates) or `0–100` (ratios). |
+| Timestamp | `TEXT` | 	Normalize to UTC and store as ISO 8601 text using a fixed format and precision, such as YYYY-MM-DDTHH:MM:SS.sssZ. Interpret source timestamps using building location's respective time zone. |
+| Calendar date | `TEXT` | 	Store valid calendar dates as YYYY-MM-DD. Don't add a time or apply a time zone conversion. |
+| Category | `TEXT` | Preserve the source label unless a transformation standardizes it. Document rules for whitespace, capitalization, aliases, and unrecognized values. |
+| Missing value | `SQL NULL` | Store missing values as NULL, regardless of the column’s declared type. Do not substitute zero, an empty string, or "unknown" unless it has a distinct meaning. |
 
 ### Table: `Monetary Value Conventions`
 

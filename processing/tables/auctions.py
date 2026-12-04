@@ -15,6 +15,7 @@ from processing.helpers.temporal import (
     parse_utc_timestamp,
     validate_past_timestamp_range,
     normalize_henderson_timestamp_fields,
+    normalize_utc_timestamp,
 )
 from processing.helpers.validation import (
     verify_keys_match,
@@ -23,6 +24,35 @@ from processing.helpers.validation import (
     validate_boolean_fields,
     validate_nonnegative_integers
 )
+
+
+# ----------------------------------------------------------------------
+# FILTER_AUCTIONS_STANDARD
+# ----------------------------------------------------------------------
+
+def filter_auctions_standard(auctions):
+    """Validate auction type IDs and retain standard auction types."""
+
+    auctions_retained = []
+
+    for row in auctions:
+        auction_type_id = row["auction_type_id"]
+
+        if type(auction_type_id) is not int or auction_type_id <= 0:
+            raise ValueError(
+                f"Auction {row['auction_id']}: "
+                "auction_type_id must be a positive integer, "
+                f"got {auction_type_id!r}"
+            )
+
+        if auction_type_id == 1:
+            auctions_retained.append(row)
+
+        # MUST ALSO WRITE HELPER FUNCTIONS TO FILTER OUT CORRESPONDING BID HISTORY AND BID EVENTS...
+        # CONSIDER HELPER FUNCTION IN THE SQL FILE THAT ALWAYS USES A KEY/KEYS (LIKE LOT_ID)
+        # TO FIND SPECIFIC FIELD FOR TWO LINKED AND SPECIFIED STAGING TABLES
+
+    return auctions_retained
 
 # ----------------------------------------------------------------------
 # VALIDATE_BUILDING_SCOPE
@@ -128,7 +158,6 @@ def prepare_auction_values(
             "auction_id",
             "building_id",
             "location_id",
-            "auction_type_id",
         ),
     )
 
@@ -154,18 +183,17 @@ def prepare_auction_values(
         ),
     )
 
-    # Validate the timestamp before including the original 
-    # UTC inside the auction value
-    parse_utc_timestamp(
-        row["response_collected_at_utc"],
-        "response_collected_at_utc",
+    # Validate the timestamp and ensure it uses UTC and z
+    response_collected_at_utc = normalize_utc_timestamp(
+        row["response_collected_at_utc"], 
+        "response_collected_at_utc"
     )
 
     return {
         "auction_id": identifiers["auction_id"],
         "auction_number": text_values["auction_number"],
         "collection_run_id": processed_run_id,
-        "response_collected_at_utc": row["response_collected_at_utc"],
+        "response_collected_at_utc": response_collected_at_utc,
 
         "scheduled_open_at_local": local_timestamps[
             "opening_date_source"
@@ -182,7 +210,6 @@ def prepare_auction_values(
 
         "building_id": identifiers["building_id"],
         "location_id": identifiers["location_id"],
-        "auction_type_id": identifiers["auction_type_id"],
 
         "allows_transfers": boolean_values["allow_transfers_source"],
         "has_free_transfers": boolean_values["free_transfers_source"],

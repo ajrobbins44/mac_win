@@ -534,14 +534,14 @@ def compare_category_mapping_fields(
     return result
 
 # ----------------------------------------------------------------------
-# AUDIT_LOT_AUCTION_FIELDS
+# AUDIT_LOT_AUCTION_COMPARISON
 # ----------------------------------------------------------------------
 
-def audit_lot_auction_fields(
+def audit_lot_auction_comparison(
     conn,
     database_name,
     comparisons,
-) -> list[dict]:
+):
     """Compare configured lot fields with their parent auction fields.
 
     Each result identifies the source database, lot table, comparison,
@@ -562,7 +562,7 @@ def audit_lot_auction_fields(
         "category_mapping": compare_category_mapping_fields,
     }
 
-    audit_results = []
+    comparison_audit_results = []
 
     # ------------------------------------------------------------------
     # 1. VALIDATE THE COMPLETE COMPARISON CONFIGURATION
@@ -571,7 +571,7 @@ def audit_lot_auction_fields(
     # Check all configured names before executing comparison queries.
     for comparison in comparisons:
         comparison_name = comparison["name"]
-        comparison_type = comparison["comparison"]
+        comparison_type = comparison["comparison_type"]
         lot_field = comparison["lot_field"]
         auction_field = comparison["auction_field"]
 
@@ -603,71 +603,63 @@ def audit_lot_auction_fields(
                     f"has no column {lot_field!r}"
                 )
 
-    # ------------------------------------------------------------------
-    # 2. QUERY AND COMPARE EACH CONFIGURED FIELD PAIR
-    # ------------------------------------------------------------------
+        # ------------------------------------------------------------------
+        # 2. QUERY AND COMPARE EACH FIELD PAIR
+        # ------------------------------------------------------------------
 
-    for comparison in comparisons:
-        comparison_name = comparison["name"]
-        comparison_type = comparison["comparison"]
-        lot_field = comparison["lot_field"]
-        auction_field = comparison["auction_field"]
+        for comparison in comparisons:
+            comparison_name = comparison["name"]
+            comparison_type = comparison["comparison_type"]
+            lot_field = comparison["lot_field"]
+            auction_field = comparison["auction_field"]
 
-        # Select the helper that implements this comparison behavior.
-        handler = comparison_handlers[comparison_type]
+            # Select the helper for this comparison.
+            handler = comparison_handlers[comparison_type]
 
-        for table_name in comparison["lot_tables"]:
-            lot_table = lot_tables[table_name]
+            for table_name in comparison["lot_tables"]:
+                lot_table = lot_tables[table_name]
 
-            # Standard labels let all three helpers accept the same
-            # row structure despite different physical column names.
-            stmt = (
-                select(
-                    lot_table.c.lot_id,
-                    lot_table.c.auction_id,
-                    lot_table.c[lot_field].label(
-                        "lot_value"
-                    ),
-                    staging_auctions.c[auction_field].label(
-                        "auction_value"
-                    ),
-                )
-                .select_from(
-                    lot_table.join(
-                        staging_auctions,
-                        lot_table.c.auction_id
-                        == staging_auctions.c.auction_id,
+                # Standard labels give every helper the same row structure.
+                stmt = (
+                    select(
+                        lot_table.c.lot_id,
+                        lot_table.c.auction_id,
+                        lot_table.c[lot_field].label("lot_value"),
+                        staging_auctions.c[auction_field].label(
+                            "auction_value"
+                        ),
                     )
-                )
-                .order_by(lot_table.c.lot_id)
-            )
-
-            # Pass the result iterator directly to the helper.
-            # Avoid loading every joined row into a Python list.
-            rows = conn.execute(stmt).mappings()
-
-            try:
-                comparison_result = handler(
-                    rows,
-                    sample_limit=5,
+                    .select_from(
+                        lot_table.join(
+                            staging_auctions,
+                            lot_table.c.auction_id
+                            == staging_auctions.c.auction_id,
+                        )
+                    )
+                    .order_by(lot_table.c.lot_id)
                 )
 
-            finally:
-                rows.close()
+                rows = conn.execute(stmt).mappings()
 
-            # Attach enough context to interpret and aggregate the
-            # findings without mixing summary and detail observations.
-            audit_results.append(
-                {
-                    "database_name": database_name,
-                    "comparison_name": comparison_name,
-                    "comparison_type": comparison_type,
-                    "lot_table": table_name,
-                    "lot_field": lot_field,
-                    "auction_table": staging_auctions.name,
-                    "auction_field": auction_field,
-                    **comparison_result,
-                }
-            )
+                try:
+                    comparison_result = handler(
+                        rows,
+                        sample_limit=10,
+                    )
+                finally:
+                    rows.close()
 
-    return audit_results
+                comparison_audit_results.append(
+                    {
+                        "database_name": database_name,
+                        "comparison_name": comparison_name,
+                        "comparison_type": comparison_type,
+                        "lot_table": table_name,
+                        "lot_field": lot_field,
+                        "auction_table": staging_auctions.name,
+                        "auction_field": auction_field,
+                        **comparison_result,
+                    }
+                )
+
+        return comparison_audit_results

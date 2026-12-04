@@ -22,6 +22,10 @@ from processing.constants import (
 
 processed_metadata = MetaData()
 
+# ----------------------------------------------------------------------
+# Collection Run Records
+# ----------------------------------------------------------------------
+
 collection_runs = Table(
     "collection_runs",
     processed_metadata,
@@ -82,7 +86,7 @@ collection_runs = Table(
 )
 
 # ----------------------------------------------------------------------
-# Auction records
+# Auction Records
 # ----------------------------------------------------------------------
 
 auctions = Table(
@@ -151,13 +155,6 @@ auctions = Table(
         nullable=False
     ),
 
-    # Auction type category identifier
-    Column(
-        "auction_type_id", 
-        Integer, 
-        nullable=False
-    ),
-
     # Auction-wide Boolean-like values
     Column(
         "allows_transfers", 
@@ -185,4 +182,43 @@ auctions = Table(
         Integer,
         nullable=False
     ),
+)
+
+# ----------------------------------------------------------------------
+# Auction Lot Records
+# ----------------------------------------------------------------------
+
+auction_lots = Table(
+    "auctions",
+    processed_metadata,
+    
+    # Primary and alternate identifiers
+    Column(
+        "lot_id",
+        Integer,
+        primary_key=True,
+    ),
+    # Provenance columns
+    Column(
+        "collection_run_id",
+        Integer,
+        ForeignKey(
+            "collection_runs.collection_run_id"
+        ),
+        nullable=False,
+    ),
+    Column(
+        "auction_id",
+        Integer,
+        nullable=False,
+        unique=True,
+    ),
+    Column(
+        "lot_number",
+        Text,
+        nullable=False,
+        unique=True,
+    ),
+
+    
 )

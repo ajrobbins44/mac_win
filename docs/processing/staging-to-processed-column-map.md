@@ -37,7 +37,7 @@ Notes to document later: response collection timestamps always in utc. All other
 | `staging_auctions.building_id` | `auctions.building_id` | Copy after validation | Complete | Require a positive integer and check membership in the linked staging collection run’s target building list. |
 | `staging_auctions.location_id` | `auctions.location_id` | Copy after validation | Complete | Require a positive integer. Retain to distinguish locations within the Henderson building. Defer cross-building mapping checks unless collection expands to multiple buildings. |
 | `staging_auctions.location_name` | — | Omit | — | Preserve in staging for reference. May support location-mapping investigations if collection expands to multiple buildings. |
-| `staging_auctions.auction_type_id` | `auctions.auction_type_id` | Copy after validation | Complete | Require a positive integer identifier. Treat as categorical when preparing model inputs. |
+| `staging_auctions.auction_type_id` | - | Filter before omitting | - | Require a positive integer identifier. Treat as categorical when preparing model inputs. |
 | `staging_auctions.allow_transfers_source` | `auctions.allows_transfers` | Normalize | Complete | Accept only documented Boolean representations and store integer `0` or `1`. Reject missing or unrecognized values while the processed field is required. |
 | `staging_auctions.free_transfers_source` | `auctions.has_free_transfers` | Normalize | Complete | Apply the same Boolean normalization. Preserve independently from transfer availability; investigate combinations before assuming a logical dependency. |
 | `staging_auctions.stagger_close_seconds` | `auctions.stagger_close_seconds` | Copy after validation | Complete | Require a nonnegative integer representing seconds. Retain as timing context; currently constant at `7`. |
@@ -86,3 +86,46 @@ Notes to document later: response collection timestamps always in utc. All other
 | Both: `retail_price_source` | `auction_lots.retail_price_cents` | Normalize and resolve | Planned | Compare validated, normalized amounts and apply a documented source-selection rule. Do not automatically select the maximum. |
 | Both: `condition_name` | `auction_lots.condition_name` | Normalize | Planned | Trim and standardize established label variants while preserving meaningful condition distinctions. |
 | Both: `category_name` | `auction_lots.category_name` | Normalize and resolve | Planned | Investigate disagreements and possible taxonomy differences before selecting the canonical category. |
+
+### Summary-only fields
+
+| Staging source | Processed destination | Decision | Implementation | Rule |
+|---|---|---|---|---|
+| `staging_lot_summaries.quantity_source` | Candidate: `auction_lots.quantity` | Investigate | Pending audit | Establish whether this means units in the lot and validate its allowed range. |
+| `staging_lot_summaries.is_pallet_source` | `auction_lots.is_pallet` | Normalize | Planned | Normalize Boolean values; preserve unknowns. |
+| `staging_lot_summaries.shipping_height_source` | — | Omit | — | Constant zero when present; no usable measurement established. |
+| `staging_lot_summaries.shipping_width_source` | — | Omit | — | Constant zero when present; no usable measurement established. |
+| `staging_lot_summaries.shipping_length_source` | — | Omit | — | Constant zero when present; no usable measurement established. |
+| `staging_lot_summaries.shipping_weight_source` | — | Omit | — | Constant zero when present; no usable measurement established. |
+| `staging_lot_summaries.case_packed_qty_source` | — | Omit | — | Constant zero when present; no meaningful quantity information established. |
+
+### Detail-only fields
+
+| Staging source | Processed destination | Decision | Implementation | Rule |
+|---|---|---|---|---|
+| `staging_lot_details.product_id` | Candidate: `auction_lots.product_id` | Investigate | Pending audit | Compare mappings and repetition against inventory ID, UPC, name, and product/model combinations. |
+| `staging_lot_details.auction_type_source` | - | Omit | - | When audit ompares with parent `staging_auctions.auction_type_id`it represents the same auction classification. |
+| `staging_lot_details.instant_win_price_source` | Candidate monetary field | Investigate | Pending audit | Establish meaning, coverage, and availability at prediction time before retaining. |
+| `staging_lot_details.buyers_assurance_cost_source` | Candidate monetary field | Investigate | Pending audit | Establish meaning and whether it depends on the final outcome before permitting predictor use. |
+| `staging_lot_details.product_model` | Candidate: `auction_lots.product_model` | Investigate | Pending audit | Examine actual values, completeness, and whether combining it with product ID improves product identification. |
+| `staging_lot_details.size_text` | To be decided | Investigate | Pending audit | Establish whether it represents size variants, dimensions, or another concept. |
+| `staging_lot_details.box_count_source` | Candidate: `auction_lots.box_count` | Investigate | Pending audit | Establish semantics and validate the integer range. |
+| `staging_lot_details.is_tested_source` | `auction_lots.is_tested` | Normalize | Planned | Normalize Boolean values and preserve unknowns; compare with testing notes. |
+| `staging_lot_details.lot_status_source` | To be decided | Investigate | Pending audit | Post-auction operational field. Consider QA/outcome use; exclude from earlier-time predictors. |
+| `staging_lot_details.description_source` | Derived fields to be decided | Derive, then consider omission | Pending audit | Identify useful product/condition signals before deciding whether processed text is necessary. |
+| `staging_lot_details.update_text_source` | Derived fields to be decided | Investigate | Pending audit | Examine content and update timing before deriving predictors. |
+| `staging_lot_details.partial_note_source` | Derived partial-condition fields | Investigate | Pending audit | Compare with `is_partial_source`; establish explicit extraction rules. |
+| `staging_lot_details.tested_note_source` | Derived testing fields | Investigate | Pending audit | Compare with `is_tested_source`; distinguish untested from missing information. |
+| `staging_lot_details.damaged_note_source` | Candidate: `auction_lots.is_damaged` | Derive | Planned | Define positive and negative evidence. Missing or empty text alone must not automatically establish “undamaged.” |
+| `staging_lot_details.has_primary_image` | To be decided | Investigate | Pending audit | Use global variability and coverage to decide retention. |
+| `staging_lot_details.detail_image_count` | Candidate image-count field | Investigate | Pending audit | Validate nonnegative counts and determine which images are included. |
+| `staging_lot_details.total_observed_image_count` | Candidate image-count field | Investigate | Pending audit | Compare with detail-image count and primary-image presence before selecting redundant fields. |
+
+### Derived conflict and coverage fields
+
+| Staging source | Processed destination | Decision | Implementation | Rule |
+|---|---|---|---|---|
+| Both retail-price observations | `auction_lots.has_retail_price_conflict` | Derive | Planned | `1` when both amounts are valid and present but differ after monetary normalization. `0` means no observed conflict, not necessarily agreement. |
+| Both category observations | `auction_lots.has_category_conflict` | Derive | Planned | `1` when both categories are present but differ after agreed text normalization. Handle missingness separately. |
+| Presence of summary row | Candidate: `auction_lots.has_summary_record` | Derive | Proposed | Record endpoint coverage if unresolved gaps remain. QA field, not an initial predictor. |
+| Presence of detail row | Candidate: `auction_lots.has_detail_record` | Derive | Proposed | Record endpoint coverage if unresolved gaps remain after recovery. QA field, not an initial predictor. |

@@ -80,7 +80,7 @@ LOT_AUCTION_FIELD_COMPARISONS = (
         ),
         "lot_field": "closed_date_source",
         "auction_field": "closing_date_source",
-        "comparison": "timestamp",
+        "comparison_type": "timestamp",
     },
     {
         "name": "expected_close_vs_auction_close",
@@ -90,7 +90,7 @@ LOT_AUCTION_FIELD_COMPARISONS = (
         ),
         "lot_field": "expected_close_date_source",
         "auction_field": "closing_date_source",
-        "comparison": "timestamp",
+        "comparison_type": "timestamp",
     },
     {
         "name": "lot_location_vs_auction_location",
@@ -100,7 +100,7 @@ LOT_AUCTION_FIELD_COMPARISONS = (
         ),
         "lot_field": "current_location_id",
         "auction_field": "location_id",
-        "comparison": "equality",
+        "comparison_type": "equality",
     },
     {
         "name": "lot_type_vs_auction_type",
@@ -109,6 +109,6 @@ LOT_AUCTION_FIELD_COMPARISONS = (
         ),
         "lot_field": "auction_type_source",
         "auction_field": "auction_type_id",
-        "comparison": "category_mapping",
+        "comparison_type": "category_mapping",
     },
 )

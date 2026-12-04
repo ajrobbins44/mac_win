@@ -38,6 +38,22 @@ def parse_utc_timestamp_fields(row, fields) -> dict[str, datetime]:
         for field in fields
     }
 
+
+# ----------------------------------------------------------------------
+# NORMALIZE_UTC_TIMESTAMP
+# ----------------------------------------------------------------------
+
+def normalize_utc_timestamp(value, field_name):
+    """Normalize a validated source UTC timestamp to UTC text."""
+
+    timestamp = parse_utc_timestamp(value, field_name)
+
+    return (
+        timestamp.astimezone(timezone.utc)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
 # ----------------------------------------------------------------------
 # VALIDATE_PAST_TIMESTAMP_RANGE
 # ----------------------------------------------------------------------
@@ -121,6 +137,8 @@ def normalize_henderson_timestamp(value: str, field: str = "timestamp") -> str:
     if timestamp.tzinfo is None:
         raise ValueError(f"Timestamp has no time-zone offset: {value!r}")
 
+
+    # .isoformat() will handle the UTC offset internally
     return timestamp.astimezone(HENDERSON_TIMEZONE).isoformat(
         timespec="milliseconds"
     )
