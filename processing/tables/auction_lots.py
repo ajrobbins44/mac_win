@@ -2,36 +2,50 @@ from sqlalchemy import select
 from database.staging_tables import staging_lot_summaries, staging_lot_details
 
 from processing.helpers.temporal import (
-    normalize_utc_timestamp,
     normalize_henderson_timestamp_fields,
+    parse_utc_timestamp,
+    validate_closing_timestamp,
 )
 
 # ----------------------------------------------------------------------
 # PREPARE_AUCTION_LOT__VALUES
 # ----------------------------------------------------------------------
 
-def prepare_auction_values(
+def prepare_auction_lot_values(
     row,
     *,
     processed_run_id,
-    reference_time,
 ):
-
-    response_collected_at_utc = normalize_utc_timestamp(
-        row["response_collected_at_utc"], 
-        "response_collected_at_utc"
+    # Must be parsed into a datetime for comparison with closing timestamp
+    reference_time = parse_utc_timestamp(
+        row["response_collected_at_utc"],
+        "response_collected_at_utc",
     )
+
+    # Check if the closed_date_source is not None before validating it
+    # by ensuring it precedes the reference_time when it is collected.
+    if row["closed_date_source"] is not None:
+        validate_closing_timestamp(
+            row,
+            close_field="closed_date_source",
+            reference_time=reference_time,
+        )
 
     local_timestamps = normalize_henderson_timestamp_fields(row,
         [
-            "expected_close_at_local",
-            "actual_clost_at_local",
+            "expected_close_date_source",
+            "closed_date_source",
         ],
     )
 
-
     return {
-        "response_collected_at_utc": response_collected_at_utc,
+        "collection_run_id": processed_run_id,
+        "expected_close_at_local": local_timestamps[
+            "expected_close_date_source"
+        ],
+        "actual_close_at_local": local_timestamps[
+            "closed_date_source"
+        ],
 
     }
     

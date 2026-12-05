@@ -10,6 +10,7 @@ from database.staging_tables import (
     collection_runs as staging_runs,
 )
 from processing.helpers.temporal import (
+    normalize_henderson_timestamp_fields,
     parse_calendar_date_fields, 
     parse_utc_timestamp,
 )
@@ -89,9 +90,17 @@ def import_collection_runs(source, target, database_path):
         # Validate the dates before inserting into the processed database.
         validate_collection_run_dates(row)
 
+        local_timestamps = normalize_henderson_timestamp_fields(
+            row,
+            (
+                "started_at_utc",
+                "ended_at_utc",
+            ),
+        )
+
         run_values = {
-            "request_started_at_utc": row["started_at_utc"],
-            "request_ended_at_utc": row["ended_at_utc"],
+            "request_started_at_local": local_timestamps["started_at_utc"],
+            "request_ended_at_local": local_timestamps["ended_at_utc"],
             "target_start_date": row["target_start_date"],
             "target_end_date": row["target_end_date"],
             "status": row["status"],

@@ -1,12 +1,12 @@
 from collections import Counter, defaultdict
-from processing.audit.lot_audits import(
+from audit.staging.lot_audits import(
     audit_shared_lot_fields,
     audit_lot_auction_comparison,
     sample_shared_field_disagreements,
     find_summaries_without_details,
 )
 
-from processing.audit.helpers import collect_all_database_audits
+from audit.staging.helpers import collect_all_database_audits
 
 from processing.constants import (
     SHARED_LOT_FIELDS,

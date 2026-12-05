@@ -9,13 +9,13 @@ from sqlalchemy import (
     text
 )
 
-from processing.audit.general_audits import (
+from audit.staging.general_audits import (
     combine_column_profiles,
     audit_column_profiles,
     audit_referential_integrity,
 )
 
-from processing.audit.helpers import (
+from audit.staging.helpers import (
     quote_identifier,
     collect_all_database_audits
 )

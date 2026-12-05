@@ -1,7 +1,7 @@
 from collections import Counter
 
-from processing.audit.bid_audits import audit_bid_record_counts
-from processing.audit.helpers import collect_all_database_audits
+from audit.staging.bid_audits import audit_bid_record_counts
+from audit.staging.helpers import collect_all_database_audits
 
 from processing.constants import STAGING_DATABASES
 

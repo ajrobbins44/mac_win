@@ -12,10 +12,11 @@ from database.processed_tables import auctions as processed_auctions
 from database.processed_tables import collection_runs as processed_runs
 
 from processing.helpers.temporal import (
+    HENDERSON_TIMEZONE,
     parse_utc_timestamp,
-    validate_past_timestamp_range,
+    validate_past_calendar_date,
+    validate_timestamp_range,
     normalize_henderson_timestamp_fields,
-    normalize_utc_timestamp,
 )
 from processing.helpers.validation import (
     verify_keys_match,
@@ -47,10 +48,6 @@ def filter_auctions_standard(auctions):
 
         if auction_type_id == 1:
             auctions_retained.append(row)
-
-        # MUST ALSO WRITE HELPER FUNCTIONS TO FILTER OUT CORRESPONDING BID HISTORY AND BID EVENTS...
-        # CONSIDER HELPER FUNCTION IN THE SQL FILE THAT ALWAYS USES A KEY/KEYS (LIKE LOT_ID)
-        # TO FIND SPECIFIC FIELD FOR TWO LINKED AND SPECIFIED STAGING TABLES
 
     return auctions_retained
 
@@ -124,7 +121,6 @@ def prepare_auction_values(
     *,
     processed_run_id,
     target_building_ids,
-    reference_time,
 ):
     """Validate and transform one staging auction into processed values."""
 
@@ -133,9 +129,16 @@ def prepare_auction_values(
         ("auction_number",),
     )
 
-    # Parses UTC timestamp before validating that the auction is
-    # complete using current date as the reference point in time.
-    validate_past_timestamp_range(
+    # Parse the timestamp string into datetime object in UTC. 
+    reference_time = parse_utc_timestamp(
+        row["response_collected_at_utc"], 
+        "response_collected_at_utc"
+    )
+    
+    
+    # Validate that the auction is complete using the date 
+    # collected as the reference point in time.
+    validate_timestamp_range(
         row,
         start_field="opening_date_source",
         end_field="closing_date_source",
@@ -145,11 +148,25 @@ def prepare_auction_values(
     local_timestamps = normalize_henderson_timestamp_fields(
         row,
         (
+            "response_collected_at_utc",
             "opening_date_source",
             "closing_date_source",
-            "abandon_date_source",
             "date_launched_source",
         ),
+    )
+
+    abandon_date = parse_utc_timestamp(
+        row["abandon_date_source"],
+        "abandon_date_source",
+    ).date()
+
+    # Validate that the auction's abandon date is in the past 
+    # relative to the reference time. reference_time is converted
+    # to a date in the Henderson timezone for this comparison internally.
+    validate_past_calendar_date(
+        abandon_date,
+        field="abandon_date_source",
+        reference_time=reference_time,
     )
 
     identifiers = validate_positive_integers(
@@ -183,18 +200,14 @@ def prepare_auction_values(
         ),
     )
 
-    # Validate the timestamp and ensure it uses UTC and z
-    response_collected_at_utc = normalize_utc_timestamp(
-        row["response_collected_at_utc"], 
-        "response_collected_at_utc"
-    )
-
     return {
         "auction_id": identifiers["auction_id"],
         "auction_number": text_values["auction_number"],
         "collection_run_id": processed_run_id,
-        "response_collected_at_utc": response_collected_at_utc,
 
+        "response_collected_at_local": local_timestamps[
+            "response_collected_at_utc"
+        ],
         "scheduled_open_at_local": local_timestamps[
             "opening_date_source"
         ],
@@ -204,9 +217,8 @@ def prepare_auction_values(
         "launched_at_local": local_timestamps[
             "date_launched_source"
         ],
-        "pickup_deadline_at_local": local_timestamps[
-            "abandon_date_source"
-        ],
+
+        "abandon_date": abandon_date.isoformat(),
 
         "building_id": identifiers["building_id"],
         "location_id": identifiers["location_id"],
@@ -265,8 +277,7 @@ def import_auctions(
                 processed_run_id=run_id_map[source_run_id],
                 target_building_ids=building_scope_by_run[
                     source_run_id
-                ],
-                reference_time=reference_time,
+                ]
             )
 
         except ValueError as exc:

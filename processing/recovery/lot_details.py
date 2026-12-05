@@ -8,7 +8,7 @@ from sqlalchemy import create_engine, select
 
 from database.staging_tables import staging_auctions
 
-from processing.audit.lot_audits import (
+from audit.staging.lot_audits import (
     find_summaries_without_details,
 )
 from processing.constants import STAGING_DATABASE_PATHS

@@ -22,8 +22,8 @@ def parse_utc_timestamp(value, field):
     if not isinstance(value, str) or not re.fullmatch(UTC_TIMESTAMP, value):
         raise ValueError(f"{field}: expected YYYY-MM-DDTHH:MM:SS.sssZ, got {value!r}")
     try:
-        # Useful step if timestamps need to be compared or converted.
-        return datetime.fromisoformat(value)
+        # datetime object needed if timestamps are to be compared or converted.
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         raise ValueError(f"{field}: invalid timestamp {value!r}")
 
@@ -38,37 +38,24 @@ def parse_utc_timestamp_fields(row, fields) -> dict[str, datetime]:
         for field in fields
     }
 
-
 # ----------------------------------------------------------------------
-# NORMALIZE_UTC_TIMESTAMP
-# ----------------------------------------------------------------------
-
-def normalize_utc_timestamp(value, field_name):
-    """Normalize a validated source UTC timestamp to UTC text."""
-
-    timestamp = parse_utc_timestamp(value, field_name)
-
-    return (
-        timestamp.astimezone(timezone.utc)
-        .isoformat(timespec="milliseconds")
-        .replace("+00:00", "Z")
-    )
-
-# ----------------------------------------------------------------------
-# VALIDATE_PAST_TIMESTAMP_RANGE
+# VALIDATE_TIMESTAMP_RANGE
 # ----------------------------------------------------------------------
 
-def validate_past_timestamp_range(
+def validate_timestamp_range(
     row,
+    *,
     start_field: str,
     end_field: str,
-    *,
     reference_time=None,
 ) -> dict[str, datetime]:
     """Parse UTC timestamps and require start <= end < reference time."""
 
     if reference_time is None:
         reference_time = datetime.now(timezone.utc)
+
+    if type(reference_time) is not datetime:
+        raise ValueError("reference_time must be a datetime object")
 
     if reference_time.utcoffset() is None:
         raise ValueError("reference_time must include a time-zone offset")
@@ -86,14 +73,47 @@ def validate_past_timestamp_range(
             f"{end_field} precedes {start_field}"
         )
 
-    for field, timestamp in timestamps.items():
-        if timestamp >= reference_time:
-            raise ValueError(
-                f"{field} must be before the reference time"
-            )
+    if ended >= reference_time:
+        raise ValueError(
+            f"{end_field} must be before the reference time"
+        )
 
     return timestamps
 
+# ----------------------------------------------------------------------
+# VALIDATE_CLOSING_TIMESTAMP
+# ----------------------------------------------------------------------
+
+def validate_closing_timestamp(
+    row,
+    *,
+    close_field: str,
+    reference_time=None,
+) -> dict[str, datetime]:
+    """Parse a closing timestamp and require it to precede reference_time."""
+
+    if reference_time is None:
+        reference_time = datetime.now(timezone.utc)
+
+    if type(reference_time) is not datetime:
+        raise ValueError("reference_time must be a datetime object")
+
+    if reference_time.utcoffset() is None:
+        raise ValueError("reference_time must include a time-zone offset")
+
+    reference_time = reference_time.astimezone(timezone.utc)
+
+    timestamps = parse_utc_timestamp_fields(
+        row,
+        (close_field,),
+    )
+
+    if timestamps[close_field] >= reference_time:
+        raise ValueError(
+            f"{close_field} must be before the reference time"
+        )
+
+    return timestamps
 # ----------------------------------------------------------------------
 # PARSE_CALENDAR_DATE
 # ----------------------------------------------------------------------
@@ -117,6 +137,41 @@ def parse_calendar_date_fields(row, fields) -> dict[str, date]:
         field: parse_calendar_date(row[field], field)
         for field in fields
     }
+
+# ----------------------------------------------------------------------
+# VALIDATE_PAST_CALENDAR_DATE
+# ----------------------------------------------------------------------
+
+def validate_past_calendar_date(
+    calendar_date: date,
+    *,
+    field: str,
+    reference_time: datetime,
+) -> date:
+    """Require a date to precede the Henderson collection date."""
+
+    if type(calendar_date) is not date:
+        raise ValueError(f"{field} must be a date without a time")
+
+    if not isinstance(reference_time, datetime):
+        raise ValueError("reference_time must be a datetime")
+
+    if reference_time.utcoffset() is None:
+        raise ValueError(
+            "reference_time must include a time-zone offset"
+        )
+
+    reference_date = reference_time.astimezone(
+        HENDERSON_TIMEZONE
+    ).date()
+
+    if calendar_date >= reference_date:
+        raise ValueError(
+            f"{field} must precede the Henderson collection date: "
+            f"got {calendar_date} and {reference_date}"
+        )
+
+    return calendar_date
 
 # ----------------------------------------------------------------------
 # NORMALIZE_HENDERSON_TIMESTAMP
@@ -147,10 +202,17 @@ def normalize_henderson_timestamp(value: str, field: str = "timestamp") -> str:
 # NORMALIZE_HENDERSON_TIMESTAMP_FIELDS
 # ----------------------------------------------------------------------
 
-def normalize_henderson_timestamp_fields(row, fields) -> dict[str, str]:
-    """Convert the specified UTC fields to Henderson timestamp strings."""
+def normalize_henderson_timestamp_fields(
+        row, 
+        fields,
+) -> dict[str, str | None]:
+    """Convert UTC fields to Henderson timestamp strings if they are not None."""
+
     return {
-        field: normalize_henderson_timestamp(row[field], field)
+        field: (
+            None
+            if row[field] is None
+            else normalize_henderson_timestamp(row[field], field)
+        )
         for field in fields
     }
-

@@ -52,13 +52,13 @@ collection_runs = Table(
         name="uq_collection_runs_source",
     ),
     Column(
-        "request_started_at_utc",
+        "request_started_at_local",
         Text,
         nullable=False,
     ),
     # Nullable because some collection runs may not have ended properly.
     Column(
-        "request_ended_at_utc",
+        "request_ended_at_local",
         Text,
     ),
 
@@ -116,7 +116,7 @@ auctions = Table(
         nullable=False,
     ),
     Column(
-        "response_collected_at_utc",
+        "response_collected_at_local",
         Text,
         nullable=False,
     ),
@@ -138,7 +138,7 @@ auctions = Table(
         nullable=False,
     ),
     Column(
-        "pickup_deadline_at_local",
+        "abandon_date",
         Text,
         nullable=False,
     ),
@@ -189,7 +189,7 @@ auctions = Table(
 # ----------------------------------------------------------------------
 
 auction_lots = Table(
-    "auctions",
+    "auction_lots",
     processed_metadata,
     
     # Primary and alternate identifiers
@@ -220,5 +220,14 @@ auction_lots = Table(
         unique=True,
     ),
 
-    
+    Column(
+        "expected_close_at_local",
+        Text,
+        nullable=False,
+    ),
+    Column(
+        "actual_close_at_local",
+        Text,
+        nullable=True,
+    ),
 )

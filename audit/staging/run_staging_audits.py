@@ -6,16 +6,16 @@ import traceback
 from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime
 from pathlib import Path
-from processing.audit.run_general_audits import (
+from audit.staging.run_general_audits import (
     main as run_general_audits,
 )
-from processing.audit.run_auction_audits import (
+from audit.staging.run_auction_audits import (
     main as run_auction_audits,
 )
-from processing.audit.run_lot_audits import (
+from audit.staging.run_lot_audits import (
     main as run_lot_audits,
 )
-from processing.audit.run_bid_audits import (
+from audit.staging.run_bid_audits import (
     main as run_bid_audits,
 )
 
