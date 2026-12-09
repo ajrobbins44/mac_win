@@ -3,7 +3,6 @@ from sqlalchemy import(
     ForeignKey,
     Integer,
     MetaData,
-    String,
     Table,
     Text,
     UniqueConstraint

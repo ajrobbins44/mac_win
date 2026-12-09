@@ -82,6 +82,7 @@ collection_runs = Table(
     Column(
         "status_reason",
         Text,
+        nullable=True,
     ),
 )
 
@@ -198,26 +199,16 @@ auction_lots = Table(
         Integer,
         primary_key=True,
     ),
-    # Provenance columns
-    Column(
-        "collection_run_id",
-        Integer,
-        ForeignKey(
-            "collection_runs.collection_run_id"
-        ),
-        nullable=False,
-    ),
     Column(
         "auction_id",
         Integer,
+        ForeignKey("auctions.auction_id"),
         nullable=False,
-        unique=True,
     ),
     Column(
         "lot_number",
         Text,
         nullable=False,
-        unique=True,
     ),
 
     Column(

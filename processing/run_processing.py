@@ -11,6 +11,7 @@ from database.staging_tables import (
 )
 from database.processed_tables import collection_runs as processed_runs
 
+from processing.tables.auction_lots import import_auction_lots
 from processing.tables.auctions import (
     import_auctions,
     verify_auction_import,
@@ -64,12 +65,25 @@ def main():
                     staging_engine.connect() as source,
                     processed_engine.begin() as target,
                 ):
+                    #------------------------------------------------------
+                    # 1. COLLECTION RUNS
+                    #------------------------------------------------------
+
                     # The returned map translates the staging run IDs 
                     # into processed foreign-key values.
                     run_id_map = import_collection_runs(
                         source, target, database_path
                     )
                     verify_collection_run_import(source, target, database_path)
+
+                    print(
+                        f"{database_name}: imported and verified "
+                        f"{len(run_id_map)} collection runs"
+                    )
+
+                    #------------------------------------------------------
+                    # 2. AUCTIONS
+                    #------------------------------------------------------
 
                     # Determine exclusions separately for each source file.
                     # A filename absent from the configuration yields an empty set.
@@ -78,7 +92,7 @@ def main():
                         excluded_date=EXCLUDED_AUCTION_DATES.get(source_db),
                     )
 
-                    auction_count = import_auctions(
+                    imported_auction_count = import_auctions(
                         source,
                         target,
                         database_path,
@@ -92,10 +106,27 @@ def main():
                         excluded_auction_ids=excluded_auction_ids,
                     )
 
-                print(
-                    f"{database_name}: imported and verified "
-                    f"{len(run_id_map)} collection runs"
-                )
+                    print(
+                        f"{database_name}: imported and verified "
+                        f"{imported_auction_count} collected auctions"
+                    )
+
+                    #------------------------------------------------------
+                    # 3. AUCTION LOTS
+                    #------------------------------------------------------
+                    imported_count = import_auction_lots(
+                        source,
+                        target,
+                        database_path,
+                        excluded_auction_ids=excluded_auction_ids,
+                        preferred_source="detail",
+                    )
+
+                    print(
+                        f"{database_name}: imported and verified "
+                        f"{imported_count} collected lots"
+                    )
+
             finally:
                 staging_engine.dispose()
     finally:

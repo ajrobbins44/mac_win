@@ -260,49 +260,55 @@ def import_auctions(
         .order_by(staging_auctions.c.auction_id)
     )
 
-    for row in source.execute(stmt).mappings():
-        auction_id = row["auction_id"]
-        source_run_id = row["collection_run_id"]
+    rows = source.execute(stmt).mappings()
 
-        try:
-            if source_run_id not in run_id_map:
-                raise ValueError(
-                    "no processed mapping for collection run "
-                    f"{source_run_id}"
+    try:
+        for row in rows:
+            auction_id = row["auction_id"]
+            source_run_id = row["collection_run_id"]
+
+            try:
+                if source_run_id not in run_id_map:
+                    raise ValueError(
+                        "no processed mapping for collection run "
+                        f"{source_run_id}"
+                    )
+
+                auction_values = prepare_auction_values(
+                    row,
+                    processed_run_id=run_id_map[source_run_id],
+                    target_building_ids=building_scope_by_run[
+                        source_run_id
+                    ]
                 )
-            reference_time = datetime.now(timezone.utc)
 
-            auction_values = prepare_auction_values(
-                row,
-                processed_run_id=run_id_map[source_run_id],
-                target_building_ids=building_scope_by_run[
-                    source_run_id
-                ]
+            except ValueError as exc:
+                raise ValueError(
+                    f"{source_db}, auction {auction_id}: {exc}"
+                ) from exc
+
+            # Preserve the auction's primary key when updating an existing row.
+            update_values = {
+                field: value
+                for field, value in auction_values.items()
+                if field != "auction_id"
+            }
+
+            upsert = insert(processed_auctions).values(
+                **auction_values
             )
 
-        except ValueError as exc:
-            raise ValueError(
-                f"{source_db}, auction {auction_id}: {exc}"
-            ) from exc
+            upsert = upsert.on_conflict_do_update(
+                index_elements=[processed_auctions.c.auction_id],
+                set_=update_values,
+            )
 
-        # Preserve the auction's primary key when updating an existing row.
-        update_values = {
-            field: value
-            for field, value in auction_values.items()
-            if field != "auction_id"
-        }
+            target.execute(upsert)
+            imported_count += 1
 
-        upsert = insert(processed_auctions).values(
-            **auction_values
-        )
-
-        upsert = upsert.on_conflict_do_update(
-            index_elements=[processed_auctions.c.auction_id],
-            set_=update_values,
-        )
-
-        target.execute(upsert)
-        imported_count += 1
+    finally:
+        # Ensure the cursor is closed to avoid resource leaks.
+        rows.close()
 
     return imported_count
 

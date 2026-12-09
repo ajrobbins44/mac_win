@@ -5,9 +5,11 @@ from database.staging_tables import (
     staging_auctions,
 )
 from audit.staging.auction_audits import (
-    audit_abandonment_mapping, 
+    audit_lot_number_uniqueness,
+    audit_pickup_abandonment_dates,
     audit_abandonment_pickup_dates,
     audit_auction_id_overlap,
+    collect_lot_number_observations,
 )
 from audit.staging.helpers import collect_all_database_audits
 
@@ -23,8 +25,9 @@ def audit_auction_data(conn, database_name):
     results = {
         "database_name": database_name,
         "auction_identifiers": [],
-        "abandonment_mapping": {},
+        "pickup_abandonment_dates": {},
         "abandonment_pickup_dates": {},
+        "lot_number_observations": {},
     }
 
     # ------------------------------------------------------------------
@@ -46,16 +49,29 @@ def audit_auction_data(conn, database_name):
     results["auction_identifiers"] = auction_identifiers
 
     # ------------------------------------------------------------------
-    # 2. ABANDONMENT DATES AND TIMES
+    # 2. LOT NUMBERS FOR CROSS-DATABASE COMPARISON
     # ------------------------------------------------------------------
-    results["abandonment_mapping"] = audit_abandonment_mapping(
+
+    results["lot_number_observations"] = (
+        collect_lot_number_observations(
+            conn=conn,
+            database_name=database_name,
+        )
+    )
+
+    # ------------------------------------------------------------------
+    # 3. ABANDONMENT DATES AND TIMES
+    # ------------------------------------------------------------------
+    results["pickup_abandonment_dates"] = (
+        audit_pickup_abandonment_dates(
             conn=conn,
             database_name=database_name,
             auction_table=staging_auctions,
         )
+    )
 
     # ------------------------------------------------------------------
-    # 3. ABANDONMENT VS PICKUP MONTH/DAY
+    # 4. ABANDONMENT VS PICKUP MONTH/DAY
     # ------------------------------------------------------------------
 
     results["abandonment_pickup_dates"] = (
@@ -65,6 +81,7 @@ def audit_auction_data(conn, database_name):
             auction_table=staging_auctions,
         )
     )
+
     return results
 
 # ----------------------------------------------------------------------
@@ -97,102 +114,80 @@ def audit_auctions_across_databases(databases=None):
         auctions_by_database
     )
 
+    # ------------------------------------------------------------------
+    # 2. LOT NUMBER UNIQUENESS
+    # ------------------------------------------------------------------
+
+    lot_number_uniqueness = audit_lot_number_uniqueness(
+        monthly_results
+    )
+
     # Store cross-database findings once in auction_overlaps, 
     # alongside the monthly evidence.
     return {
         "databases": monthly_results,
         "auction_id_overlap": auction_overlaps,
+        "lot_number_uniqueness": lot_number_uniqueness,
     }
 
 # ----------------------------------------------------------------------
-# PRINT_ABANDONMENT_AUDIT_SUMMARY
+# PRINT_PICKUP_ABANDONMENT_AUDIT_SUMMARY
 # ----------------------------------------------------------------------
 
-def print_abandonment_audit_summary(
-    monthly_results,
+def print_pickup_abandonment_audit_summary(
+    results,
     *,
     sample_limit=5,
 ):
-    """Print combined abandonment counts, time patterns, and examples."""
+    print("\n3. PICKUP AND ABANDONMENT CALENDAR DATES")
 
     totals = Counter()
-    source_times = Counter()
-    samples_by_pattern = defaultdict(list)
-    invalid_samples = []
+    distributions = {
+        "pickup_minus_close_days": Counter(),
+        "source_abandon_minus_pickup_days": Counter(),
+        "local_abandon_minus_pickup_days": Counter(),
+    }
+    examples = {}
+    invalid_examples = []
 
-    for database_name, database_results in monthly_results.items():
-        audit = database_results["abandonment_mapping"]
-
+    for database_name, database_results in results["databases"].items():
+        audit = database_results["pickup_abandonment_dates"]
         totals.update(audit["counts"])
-        source_times.update(audit["source_time_counts"])
+
+        for field, combined in distributions.items():
+            combined.update(audit[field])
 
         for pattern, samples in audit["samples_by_pattern"].items():
-            for sample in samples:
-                samples_by_pattern[pattern].append({
-                    **sample,
+            if samples and pattern not in examples:
+                examples[pattern] = {
+                    **samples[0],
                     "database_name": database_name,
-                })
+                }
 
         for sample in audit["invalid_samples"]:
-            invalid_samples.append({
+            invalid_examples.append({
                 **sample,
                 "database_name": database_name,
             })
 
-    print("\n2. ABANDONMENT DATES AND TIMES")
-    print(f"  Auction observations: {totals['auctions_examined']:,}")
-    print(f"  Valid: {totals['valid_abandonment']:,}")
-    print(f"  Missing: {totals['missing_abandonment']:,}")
-    print(f"  Invalid: {totals['invalid_abandonment']:,}")
+    for field, count in sorted(totals.items()):
+        print(f"  {field}: {count:,}")
 
-    print("\n  Source UTC clock times:")
+    for field, distribution in distributions.items():
+        print(f"\n  {field}:")
 
-    if source_times:
-        for clock_time, count in sorted(source_times.items()):
-            print(f"    {clock_time}: {count:,}")
-    else:
-        print("    No valid abandonment timestamps.")
+        for days, count in sorted(distribution.items()):
+            print(f"    {days:+d} days: {count:,}")
 
-    if samples_by_pattern:
-        print("\n  Examples:")
+    for pattern, example in sorted(examples.items()):
+        print(f"\n  {pattern}")
+        print(f"    {example}")
 
-        for pattern, samples in sorted(samples_by_pattern.items()):
-            print(f"\n    {pattern}")
+    if invalid_examples:
+        print("\n  Invalid input examples:")
 
-            for sample in samples[:sample_limit]:
-                print(
-                    f"\n      {sample['database_name']} — "
-                    f"auction {sample['auction_id']} "
-                    f"({sample['auction_number']})"
-                )
-                print(
-                    "        Source abandonment: "
-                    f"{sample['abandon_date_source']}"
-                )
-                print(
-                    "        Henderson abandonment: "
-                    f"{sample['abandonment_at_local']}"
-                )
-                print(
-                    "        Auction close: "
-                    f"{sample['auction_close_at_local']}"
-                )
-                print(
-                    "        Pickup text: "
-                    f"{sample['pickup_date_source']}"
-                )
-
-                if "auction_close_error" in sample:
-                    print(
-                        "        Closing timestamp error: "
-                        f"{sample['auction_close_error']}"
-                    )
-
-    if invalid_samples:
-        print("\n  Invalid abandonment examples:")
-
-        for sample in invalid_samples[:sample_limit]:
-            print(f"    {sample}")
+        for example in invalid_examples[:5]:
+            print(f"    {example}")
 
 # ----------------------------------------------------------------------
 # PRINT_ABANDONMENT_VS_PICKUP_SUMMARY
@@ -203,7 +198,7 @@ def print_abandonment_vs_pickup_summary(
     *,
     sample_limit=5,
 ):
-    print("\nABANDONMENT VS PICKUP MONTH/DAY")
+    print("\n4. ABANDONMENT VS PICKUP MONTH/DAY")
 
     totals = Counter()
     examples = []
@@ -279,13 +274,39 @@ def print_auction_audit_summary(results):
         print(f"  {auction_id}: {source_description}")
 
     # ------------------------------------------------------------------
-    # 2. ABANDONMENT DATES AND TIMES
+    # 2. LOT NUMBER UNIQUENESS
     # ------------------------------------------------------------------
 
-    print_abandonment_audit_summary(results["databases"])
+    print("\n2. LOT NUMBER UNIQUENESS")
+
+    audit = results["lot_number_uniqueness"]
+
+    print(
+        f"  Distinct lot numbers: "
+        f"{audit['distinct_lot_numbers']:,}"
+    )
+    print(
+        f"  Numbers used by multiple lots: "
+        f"{audit['reused_lot_number_count']:,}"
+    )
+
+    for sample in audit["reused_number_samples"]:
+        print(
+            f"\n  {sample['lot_number']!r}: "
+            f"{sample['distinct_lot_count']:,} distinct lots"
+        )
+
+        for example in sample["examples"]:
+            print(f"    {example}")
 
     # ------------------------------------------------------------------
-    # 3. ABANDONMENT VS PICKUP MONTH/DAY
+    # 3. PICKUP ABANDONMENT DATES
+    # ------------------------------------------------------------------
+
+    print_pickup_abandonment_audit_summary(results)
+
+    # ------------------------------------------------------------------
+    # 4. ABANDONMENT VS PICKUP MONTH/DAY
     # ------------------------------------------------------------------
 
     print_abandonment_vs_pickup_summary(results)
