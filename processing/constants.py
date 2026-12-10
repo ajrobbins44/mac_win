@@ -14,6 +14,10 @@ STAGING_DATABASES = {
     "month_06": STAGING_DATABASE_PATHS[6],
 }
 
+STAGING_DATABASES_PARTIAL = {
+    "month_01": STAGING_DATABASE_PATHS[1],
+}
+
 """
 RECOVERY_PILOT_PATH = Path(
     "/Users/AmberRobbins/mac_win/runtime/recovery/pilot/"
@@ -28,10 +32,6 @@ STAGING_DATABASES = {
 
 EXCLUDED_AUCTION_DATES = {
     "macbid_staging_01.sqlite": date(2026, 2, 1),
-}
-
-STAGING_DATABASES_PARTIAL = {
-    "month_01": STAGING_DATABASE_PATHS[1],
 }
 
 TABLES_TO_AUDIT = (

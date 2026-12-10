@@ -1,4 +1,4 @@
-from sqlalchemy import select
+from sqlalchemy import Table, select
 
 from database.staging_tables import (
     staging_auctions,

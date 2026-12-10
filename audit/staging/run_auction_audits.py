@@ -1,5 +1,6 @@
 from sqlalchemy import select
 from collections import Counter, defaultdict
+from pathlib import Path
 
 from database.staging_tables import (
     staging_auctions,
@@ -9,17 +10,24 @@ from audit.staging.auction_audits import (
     audit_pickup_abandonment_dates,
     audit_abandonment_pickup_dates,
     audit_auction_id_overlap,
+    audit_product_fields,
     collect_lot_number_observations,
+    collect_product_field_observations,
 )
 from audit.staging.helpers import collect_all_database_audits
 
-from processing.constants import STAGING_DATABASES
+from processing.constants import EXCLUDED_AUCTION_DATES, STAGING_DATABASES
+from processing.import_scope import find_excluded_auction_ids
 
 # ----------------------------------------------------------------------
 # AUDIT_AUCTION_DATA
 # ----------------------------------------------------------------------
 
-def audit_auction_data(conn, database_name):
+def audit_auction_data(
+        conn, 
+        database_name,
+        excluded_auction_ids=(), # Optional: Not all audits will use this
+):
     """Collect auction-focused audit results from one staging database."""
 
     results = {
@@ -28,6 +36,7 @@ def audit_auction_data(conn, database_name):
         "pickup_abandonment_dates": {},
         "abandonment_pickup_dates": {},
         "lot_number_observations": {},
+        "product_field_observations": {},
     }
 
     # ------------------------------------------------------------------
@@ -82,6 +91,18 @@ def audit_auction_data(conn, database_name):
         )
     )
 
+    # ------------------------------------------------------------------
+    # 5. PRODUCT FIELD COVERAGE AND ASSOCIATIONS
+    # ------------------------------------------------------------------
+
+    results["product_field_observations"] = (
+        collect_product_field_observations(
+            conn=conn,
+            database_name=database_name,
+            excluded_auction_ids=excluded_auction_ids,
+        )
+    )
+
     return results
 
 # ----------------------------------------------------------------------
@@ -94,9 +115,29 @@ def audit_auctions_across_databases(databases=None):
     if databases is None:
         databases = STAGING_DATABASES
 
+    # Calculate this database's exclusions and pass them to the auction audit.
+    # Individual collectors decide where to apply those exclusions.
+    def audit_auction_database_with_exclusions(conn, database_name):
+
+        # Convert the database name to the filename for 
+        # EXCLUDED_AUCTION_DATES lookup.
+        source_filename = Path(databases[database_name]).name
+
+        # Pass the exclusions to collection functions that need filtered observations.
+        excluded_auction_ids = find_excluded_auction_ids(
+            conn,
+            excluded_date=EXCLUDED_AUCTION_DATES.get(source_filename),
+        )
+
+        return audit_auction_data(
+            conn=conn,
+            database_name=database_name,
+            excluded_auction_ids=excluded_auction_ids,
+        )
+    
     monthly_results = collect_all_database_audits(
         databases=databases,
-        audit_function=audit_auction_data,
+        audit_function=audit_auction_database_with_exclusions,
     )
 
     # ------------------------------------------------------------------
@@ -122,12 +163,21 @@ def audit_auctions_across_databases(databases=None):
         monthly_results
     )
 
+    # ------------------------------------------------------------------
+    # 3. PRODUCT FIELD COVERAGE AND ASSOCIATIONS
+    # ------------------------------------------------------------------
+
+    product_fields = audit_product_fields(
+        monthly_results
+    )
+
     # Store cross-database findings once in auction_overlaps, 
     # alongside the monthly evidence.
     return {
         "databases": monthly_results,
         "auction_id_overlap": auction_overlaps,
         "lot_number_uniqueness": lot_number_uniqueness,
+        "product_fields": product_fields,
     }
 
 # ----------------------------------------------------------------------
@@ -230,6 +280,54 @@ def print_abandonment_vs_pickup_summary(
 
         for example in examples[:sample_limit]:
             print(f"    {example}")
+
+# ----------------------------------------------------------------------
+# PRINT_PRODUCT_FIELD_AUDIT_SUMMARY
+# ----------------------------------------------------------------------
+
+def print_product_field_audit_summary(results):
+    """Print combined coverage and repetition before association examples."""
+
+    print("\n5. PRODUCT FIELD COVERAGE AND ASSOCIATIONS")
+    print("  Endpoints are profiled separately across all selected databases.")
+    print("  Reuse counts distinct lots; coverage counts source observations.")
+
+    for source_name, profiles in results["product_fields"].items():
+        print(f"\n  {source_name.upper()}")
+
+        for profile in profiles:
+            print(f"\n    {' + '.join(profile['fields'])}")
+
+            for field in (
+                "observations", "missing_observations", "populated_observations",
+                "distinct_values", "values_on_multiple_lots",
+                "values_on_multiple_lots_and_auctions",
+            ):
+                print(f"      {field}: {profile[field]:,}")
+
+            for association in profile["associations"]:
+                print(
+                    f"      Values linked to multiple {association['related_field']} "
+                    f"values: {association['values_with_multiple_associations']:,}"
+                )
+
+        # Keep the overall counts together before printing examples.
+        print(f"\n  {source_name.upper()} EXAMPLES")
+
+        for profile in profiles:
+            print(f"\n    {' + '.join(profile['fields'])}")
+
+            for example in profile["repeated_value_examples"]:
+                print(f"      Repeated value: {example}")
+
+            for association in profile["associations"]:
+                # One printed example per relationship; more retained in results.
+                for example in association["examples"][:1]:
+                    print(
+                        f"      Multiple {association['related_field']} values: "
+                        f"{example}"
+                    )
+
 # ----------------------------------------------------------------------
 # PRINT_AUCTION_AUDIT_SUMMARY
 # ----------------------------------------------------------------------
@@ -310,7 +408,13 @@ def print_auction_audit_summary(results):
     # ------------------------------------------------------------------
 
     print_abandonment_vs_pickup_summary(results)
-    
+
+    # ------------------------------------------------------------------
+    # 5. PRODUCT FIELD COVERAGE AND ASSOCIATIONS
+    # ------------------------------------------------------------------
+
+    print_product_field_audit_summary(results)
+
 # ----------------------------------------------------------------------
 # MAIN
 # ----------------------------------------------------------------------

@@ -27,8 +27,8 @@ from processing.constants import STAGING_DATABASES
 from config import PROJECT_ROOT, BASE_URL
 
 # Must include start and end dates in the same month
-START_DATE = date(2026, 6, 1)
-END_DATE = date(2026, 6, 30)
+START_DATE = date(2026, 7, 1)
+END_DATE = date(2026, 7, 31)
 
 PATTERN_FILE = Path(
     PROJECT_ROOT,

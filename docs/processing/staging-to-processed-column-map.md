@@ -62,8 +62,8 @@ Notes to document later: response collection timestamps always in utc. All other
 | Both: `lot_id` | `auction_lots.lot_id` | Copy after validation | Complete | Preserve the positive integer lot ID. Consolidate both endpoints into one row per lot. |
 | Both: `auction_id` | `auction_lots.auction_id` | Copy after validation | Complete | Require agreement where both records exist and reference a retained processed auction. Apply auction-scope exclusions to its lots. |
 | Both: `lot_number` | `auction_lots.lot_number` | Copy after validation | Complete | Require nonempty text and preserve leading zeros. Check agreement between sources. |
-| Both: `collection_run_id` | To be decided | Remap provenance | Investigate | Summary and recovered detail may belong to different runs. Preserve enough provenance to locate both source observations; do not require matching run IDs. |
-| Both: `response_collected_at_utc` | — | Validate before omitting | Planned | Validate each contributing endpoint’s collection timestamp and use it to check that endpoint’s populated actual lot close. Omit from processed storage; preserve in staging through source provenance. Do not substitute the parent auction’s collection time. |
+| Both: `collection_run_id` | — | Omit | — | Omit lot-level collection-run references from processed storage. Access parent auction provenance through `auction_id`. Preserve summary/detail run references in staging; these may differ from each other and from the parent auction’s run. |
+| Both: `response_collected_at_utc` | — | Validate before omitting | Complete | Use each contributing endpoint’s validated collection timestamp to check its populated actual lot close, then omit from processed storage. Preserve original timestamps in staging. The parent auction’s collection timestamp describes its own response and must not replace the lot timestamp during validation. |
 
 ### Shared product and auction fields
 

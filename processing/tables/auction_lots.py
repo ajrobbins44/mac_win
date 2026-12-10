@@ -141,7 +141,7 @@ def import_auction_lots(
     database_path,
     *,
     excluded_auction_ids,
-    preferred_source,
+    preferred_source="detail",
 ):
     """Consolidate eligible staging auction lots into the processsed table."""
 

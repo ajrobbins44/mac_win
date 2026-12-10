@@ -1,46 +1,59 @@
 
 # Validation and Normalization Rules
 
-| Data or concern | Normalization rule | Validation rule |
-|---|---|---|
-| **Source missing values** | Convert documented source placeholders for missing data to SQL `NULL`. Preserve legitimate zeros and false values. | Required fields must not be `NULL`. Optional fields may be `NULL`. Do not assume every empty string or placeholder has the same meaning across fields. |
-| **Identifiers** | Convert numeric identifiers to `INTEGER` when their formatting has no meaning. Preserve identifiers requiring exact character sequences as `TEXT`. | Required identifiers must be present. Source IDs defined as positive integers must be greater than zero. Do not round fractional values into valid identifiers. |
-| **Booleans** | Convert recognized source representations to integer `0` or `1` using an explicit mapping. Preserve missing values as `NULL` when allowed. | Accept only `0`, `1`, or permitted `NULL` values after normalization. Flag unrecognized source values instead of treating them as false. |
-| **Money** | Convert each monetary field to the unit specified in the Monetary Value Conventions table. Use decimal arithmetic and round half up when conversion requires rounding. | The normalized value must be an integer. Enforce field-specific bounds, including whether zero or negative amounts are allowed. Column suffixes must match the stored unit: `_dollars` or `_cents`. |
-| **Counts** | Convert valid whole-number representations to integers without changing their magnitude. | Counts must be nonnegative integers. Reject fractional and negative counts; do not round them into valid counts. |
-| **Elapsed durations** | Convert to the unit named by the column, such as `_seconds` or `_milliseconds`, using a documented rounding rule if needed. | Values must be nonnegative integers. Missing values are allowed only where the field permits them. |
-| **Time differences** | Calculate using the subtraction order defined for the field and store in the named unit. | Positive, zero, and negative values are allowed where the field definition supports them. Check that the sign agrees with the defined subtraction order. |
-| **Nonmonetary decimals** | Convert valid numeric representations to `REAL`. Convert percentage-based rates to the chosen scale consistently—for example, 15% to `0.15` if stored as a proportion. | Values must be finite numbers and satisfy field-specific bounds. Do not impose a universal `0–1` limit on ratios or rates. |
-| **Timestamps** | Parse using the documented source format and time zone, convert to UTC, and store using one fixed format and precision, such as `YYYY-MM-DDTHH:MM:SS.sssZ`. | Values must represent valid timestamps. Flag timestamps whose time zone cannot be established. Check chronological relationships where required by the field definitions. |
-| **Calendar dates** | Parse documented source formats and store as `YYYY-MM-DD`, without adding a time or converting time zones. | Values must represent actual calendar dates. Validate date order where applicable. |
-| **Categories** | Apply documented rules for whitespace, capitalization, aliases, and source priority. | Check standardized values against an allowed set when one exists. Flag unrecognized values for review rather than assigning an unrelated category. |
-| **Other text** | Preserve source text unless a field-specific transformation is documented. | Enforce required values and any defined format restrictions. Do not apply blanket transformations that could change identifiers or descriptive content. |
-
-## Rules for building the processed database
+## Identifiers
 
 | Concern | Rule |
 |---|---|
-| **Source traceability** | Each imported collection run must retain its source database filename and source collection run ID. The pair `(source_db, source_collection_run_id)` must be unique. |
-| **Collection run ID mapping** | Assign processed collection run IDs and use the resulting source-to-processed mapping when assigning `collection_run_id` to dependent records. Do not assume IDs from separate staging databases are globally unique. |
-| **Record uniqueness** | Enforce the documented key for each processed table. Detect duplicate source records and apply a documented resolution rule before insertion. |
-| **Referential integrity** | Every required foreign key must reference an existing processed record. Validate relationships after import. |
-| **Summary/detail consolidation** | Match lot summary and detail records using the documented lot key. Retain lots that have only one of these records, leaving unavailable optional fields as `NULL`. |
-| **Conflicting source fields** | Compare overlapping summary and detail values. Resolve differences using field-specific source-priority rules and report conflicts. Do not apply one source preference to every field automatically. |
-| **Derived fields** | Document each field’s inputs, calculation, unit, and handling of missing inputs. Validate the result against its definition. |
-| **Record accounting** | Reconcile source records with processed records, merges, exclusions, and failures. Every in-scope lot must be accounted for, including lots with missing related records. |
-| **Validation failures** | Report the source database, record identifier, field, problematic value, and reason. Do not silently discard records or replace invalid values with plausible defaults. |
-| **Import acceptance** | Stop the affected import when a failure would break required keys, relationships, or required field rules. Optional invalid values may become `NULL` only when a documented field rule permits that treatment and the issue is reported. |
+| Storage | Store numeric source IDs as SQLite INTEGER. Store alphanumeric identifiers and identifiers with meaningful leading zeros as TEXT. |
+| Numeric validation | Require positive integers for source IDs such as auction_id and lot_id. Reject missing, fractional, zero, negative, and Boolean values. |
+| Text validation | Require nonempty text for identifiers such as auction_number and lot_number. Trim surrounding whitespace and preserve leading zeros and meaningful characters. |
+| Primary keys | Preserve source auction_id and lot_id as the corresponding processed primary keys. Generate processed collection-run IDs separately. |
+| Uniqueness | Enforce uniqueness only where established. lot_number is not globally unique; auction_id must be repeatable in auction_lots because an auction contains multiple lots. |
+| Source agreement | Match summary and detail observations by lot_id. Require their auction_id and normalized lot_number values to agree before consolidation. Do not resolve identifier disagreements using source preference. |
+| Consolidation | Produce one processed row per eligible lot_id, including lots available from only one endpoint. Repeated observations of the same lot are not separate lots. |
+| Parent relationships | Each processed lot must reference a retained processed auction through auction_id. Apply the same auction eligibility and scope exclusions to associated lots and bidding records. |
+| Reruns | Update an existing record using its primary key rather than inserting a duplicate. |
+| Import verification | Compare expected eligible staging keys with processed keys for the import. Report missing and unexpected keys; matching counts alone are insufficient. |
 
-## Time-Specific Rules
+## Provenance
 
 | Concern | Rule |
 |---|---|
-| Source timestamps | Require valid `YYYY-MM-DDTHH:MM:SS.sssZ` text. |
-| Parsing | Return an aware UTC `datetime` for comparisons. |
-| Collection timestamps | Store the validated original UTC string. |
-| Auction/lot timestamps | Convert to `America/Los_Angeles`; store full text with milliseconds and a numeric offset. |
-| Completed auction range | Require `opening <= closing < response collection time`. |
-| Actual lot close | When populated, require `actual close < response collection time`. |
-| Expected lot close | Preserve separately; do not automatically require it to precede actual close or collection. |
-| Missing optional timestamps | Preserve as `None`/SQL `NULL`; reject invalid populated values. |
-| Calendar dates | Validate real dates; compare expected/actual closing days after Henderson conversion. |
+| Source database | Store the input staging SQLite filename as collection_runs.source_db. |
+| Source collection run | Preserve the staging run ID as collection_runs.source_collection_run_id. The pair (source_db, source_collection_run_id) must be unique. |
+| Processed collection run | Generate a processed collection_run_id. Use the current source file’s run_id_map to translate staging run references into processed references. |
+| Auction provenance | Store the mapped collection_run_id on each processed auction so its selected source observation can be located. |
+| Lot provenance | Omit lot-level collection-run references from processed storage. Retain lot_id and auction_id to support locating the corresponding staging observations. Parent auction provenance identifies the auction observation, not necessarily the lot endpoint runs. |
+| Endpoint differences | Preserve summary and detail provenance separately in staging. Do not require their run IDs or response collection times to match. |
+| Collection timestamps | Keep original UTC collection timestamps in staging. Where retained in processed tables, convert to Henderson time with milliseconds and a numeric offset, and use a _local destination name. |
+| Validation before omission | Use each lot endpoint’s collection timestamp to validate its populated actual closing time before omitting the collection timestamp from processed storage. |
+| Source selection | Document preferred-source, fallback, and conflict rules for consolidated fields. Retaining a processed value does not erase the supporting staging observations. |
+| Traceability limits | When overlapping source files or multiple observations make the contributing source ambiguous, record the selection in the mapping or processing report. Do not assume parent auction provenance identifies every contributing lot observation. |
+| Error reporting | Include the source database, endpoint/table, record identifier, and reason in processing validation errors. |
+| Source preservation | Keep staging observations unchanged when normalizing, consolidating, excluding, or correcting processed records. Document any approved corrections. |
+
+## Timestamps
+
+| Concern | Rule |
+|---|---|
+| Source validation | Require the documented source UTC timestamp format and a valid date and time. Use the format check and datetime.fromisoformat() together. |
+| Time-zone awareness | Parse source timestamps into timezone-aware datetime objects before comparisons or conversion. |
+| Instant comparisons | Express both datetimes in UTC when comparing instants or calculating elapsed time. |
+| Collection timestamp storage | Preserve original UTC collection timestamps in staging. Where retained in processed storage, convert to America/Los_Angeles with milliseconds and the numeric UTC offset; use a _local column name. |
+| Auction and lot timestamp storage | Convert retained auction and lot event timestamps to America/Los_Angeles. Store ISO 8601 text with milliseconds and the numeric UTC offset; use _local column names. |
+| Precision | Retain exactly three fractional-second digits in stored timestamps using timespec="milliseconds". |
+| Missing values | Preserve None as SQL NULL for optional fields. Reject invalid populated timestamps and missing required timestamps. |
+
+## Calendar dates
+
+| Concern | Rule |
+|---|---|
+| Storage | Store as SQLite TEXT in YYYY-MM-DD format. |
+| Validation | Require an actual calendar date, not just a matching text pattern. |
+| Source timestamp | If the source encodes the date as a timestamp, validate that timestamp before extracting its date. |
+| Time-zone conversion | Extract the calendar date using the field’s documented interpretation. For abandon_date, preserve the source calendar date without Henderson conversion. |
+| Missing values | Preserve NULL when permitted. Reject invalid populated values rather than replacing them with a guessed date. |
+| Corrections | Do not calculate replacement dates from a general pickup policy or another field without a confirmed correction rule. |
+| Meaning | A calendar date does not establish an exact deadline hour. Do not add midnight or an end-of-day cutoff. |
+| Disagreements | Preserve the selected source value and document unresolved discrepancies. |

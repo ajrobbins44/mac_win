@@ -425,3 +425,218 @@ def audit_pickup_abandonment_dates(
         "samples_by_pattern": samples_by_pattern,
         "invalid_samples": invalid_samples,
     }
+
+# ----------------------------------------------------------------------
+# COLLECT_PRODUCT_FIELD_OBSERVATIONS    
+# ----------------------------------------------------------------------
+
+def collect_product_field_observations(
+    conn, 
+    database_name,
+    *,
+    excluded_auction_ids=(),
+):
+    """Collect product fields from the two known staging lot tables."""
+
+    # Fields shared between summary and detail tables.
+    shared_fields = ("inventory_id", "product_upc", "product_name")
+    observations = {}
+
+    for source_name, table in (
+        ("summary", staging_lot_summaries),
+        ("detail", staging_lot_details),
+    ):
+        fields = ("lot_id", "auction_id", *shared_fields)
+
+        # Add additional fields unique to the detail source table.
+        if source_name == "detail":
+            fields += ("product_id", "product_model")
+
+        stmt = select(
+            *(table.c[field] for field in fields)
+        ).where(
+            # Excluded auctions based on the overlapping auctions 
+            # found in previous audit.
+            table.c.auction_id.not_in(excluded_auction_ids)
+        )
+
+        rows = conn.execute(stmt).mappings()
+
+        try:
+            observations[source_name] = [dict(row) for row in rows]
+        finally:
+            rows.close()
+
+    return observations
+
+# ----------------------------------------------------------------------
+# _PRODUCT_AUDIT_VALUE
+# ----------------------------------------------------------------------
+
+def _product_audit_value(value):
+    """For this audit only, treat NULL/blank text as missing; trim text."""
+
+    if isinstance(value, str):
+        return value.strip() or None
+    
+    return value
+
+# ----------------------------------------------------------------------
+# AUDIT_PRODUCT_FIELDS
+# ----------------------------------------------------------------------
+
+def audit_product_fields(monthly_results, *, sample_limit=3):
+    """Profile coverage, distinct-lot reuse and associations across databases.
+
+    Keep endpoints separate. Repetition counts distinct lot IDs, not duplicate
+    endpoint/month observations. Relationships describe observed associations,
+    not proof that records are the same product or contain errors.
+    """
+    results = {}
+
+    for source_name in ("summary", "detail"):
+        fields = ("inventory_id", "product_upc", "product_name")
+
+        # Add additional fields unique to the detail source table.
+        if source_name == "detail":
+            fields += ("product_id", "product_model")
+
+        # Start with an array of 3 one-element tuples containing fields to compare.
+        groups_to_audit = [(field,) for field in fields]
+
+        # Add 2 more two-element tuples when using detail source table.
+        # Fields in question are unique to the detail source table.
+        if source_name == "detail":
+            groups_to_audit += [
+                ("product_id", "product_model"),
+                ("product_name", "product_model"),
+            ]
+
+        source_results = []
+
+        for group_fields in groups_to_audit:
+
+            # Collect the other fields to compare related values with the group fields.
+            related_fields = tuple(f for f in fields if f not in group_fields)
+
+            value_groups = {}
+            observation_count = 0
+            missing_count = 0
+
+            for database_name, database_results in monthly_results.items():
+
+                observations = database_results["product_field_observations"]
+
+                for row in observations[source_name]:
+                    observation_count += 1
+
+                    # Holds the row's field names and their corresponding values.
+                    values = {f: _product_audit_value(row[f]) for f in fields}
+
+                    # Holds the row's values for the group fields tuple being compared.
+                    key = tuple(values[f] for f in group_fields)
+
+                    if any(value is None for value in key):
+                        missing_count += 1
+                        continue
+
+                    if key not in value_groups:
+
+                        # Holds the accumulated data for this group of values.
+                        value_groups[key] = {
+                            "lot_ids": set(),
+                            "auction_ids": set(),
+                            "related_values": {f: set() for f in related_fields},
+                            "examples": [],
+                        }
+
+                    # Will fill the inner group with the current row's data.
+                    group = value_groups[key]
+
+                    # Add the current row to the group's examples if it hasn't been 
+                    # added before or does not exceed the sample limit.
+                    if row["lot_id"] not in group["lot_ids"]:
+
+                        if len(group["examples"]) < sample_limit:
+                            group["examples"].append({
+                                "database_name": database_name,
+                                "lot_id": row["lot_id"],
+                                "auction_id": row["auction_id"],
+                                **values,
+                            })
+
+                    # Update the group's lot and auction ID sets with the current row's values.
+                    group["lot_ids"].add(row["lot_id"])
+                    group["auction_ids"].add(row["auction_id"])
+
+                    # Update the group's related values with the current row's 
+                    # values if they are not None.
+                    for field in related_fields:
+                        if values[field] is not None:
+                            group["related_values"][field].add(values[field])
+
+            # Helper function to describe and summarize a group's data for reporting purposes.
+            def describe_group(key):
+
+                group = value_groups[key]
+
+                return {
+                    # Pair the field names with their corresponding values from the group's key.
+                    "value": dict(zip(group_fields, key)),
+                    "distinct_lot_count": len(group["lot_ids"]),
+                    "distinct_auction_count": len(group["auction_ids"]),
+                    "related_value_counts": {
+                        f: len(v) for f, v in group["related_values"].items()
+                    },
+                    "related_value_examples": {
+                        f: sorted(v, key=str)[:sample_limit]
+                        for f, v in group["related_values"].items()
+                    },
+                    "lot_examples": group["examples"],
+                }
+
+            # Identify which keys have multiple lot IDs associated with them.
+            repeated_keys = [
+                key for key, group in value_groups.items()
+                if len(group["lot_ids"]) > 1
+            ]
+            repeated_keys.sort(key=lambda k: (-len(value_groups[k]["lot_ids"]), str(k)))
+
+            associations = []
+
+            # Identify which keys have multiple related values from the related fields.
+            for field in related_fields:
+                multiple_keys = [
+                    key for key, group in value_groups.items()
+                    if len(group["related_values"][field]) > 1
+                ]
+                multiple_keys.sort(key=lambda k: (
+                    # Sort by the number of related values in descending order, 
+                    # then by the key as a string.
+                    -len(value_groups[k]["related_values"][field]), str(k)
+                ))
+                associations.append({
+                    "related_field": field,
+                    "values_with_multiple_associations": len(multiple_keys),
+                    "examples": [describe_group(k) for k in multiple_keys[:sample_limit]],
+                })
+
+            source_results.append({
+                "fields": list(group_fields),
+                "observations": observation_count,
+                "missing_observations": missing_count,
+                "populated_observations": observation_count - missing_count,
+                "distinct_values": len(value_groups),
+                "values_on_multiple_lots": len(repeated_keys),
+                "values_on_multiple_lots_and_auctions": sum(
+                    len(value_groups[k]["auction_ids"]) > 1 for k in repeated_keys
+                ),
+                "repeated_value_examples": [
+                    describe_group(k) for k in repeated_keys[:sample_limit]
+                ],
+                "associations": associations,
+            })
+
+        results[source_name] = source_results
+
+    return results
