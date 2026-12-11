@@ -11,6 +11,7 @@ from audit.staging.auction_audits import (
     audit_abandonment_pickup_dates,
     audit_auction_id_overlap,
     audit_product_fields,
+    audit_upcs_with_multiple_product_ids,
     collect_lot_number_observations,
     collect_product_field_observations,
 )
@@ -134,7 +135,7 @@ def audit_auctions_across_databases(databases=None):
             database_name=database_name,
             excluded_auction_ids=excluded_auction_ids,
         )
-    
+
     monthly_results = collect_all_database_audits(
         databases=databases,
         audit_function=audit_auction_database_with_exclusions,
@@ -171,6 +172,14 @@ def audit_auctions_across_databases(databases=None):
         monthly_results
     )
 
+    # ------------------------------------------------------------------
+    # 4. UPC TO PRODUCT ID COMPARISON
+    # ------------------------------------------------------------------
+
+    upc_product_id_comparison = audit_upcs_with_multiple_product_ids(
+        monthly_results
+    )
+
     # Store cross-database findings once in auction_overlaps, 
     # alongside the monthly evidence.
     return {
@@ -178,6 +187,7 @@ def audit_auctions_across_databases(databases=None):
         "auction_id_overlap": auction_overlaps,
         "lot_number_uniqueness": lot_number_uniqueness,
         "product_fields": product_fields,
+        "upc_product_id_comparison": upc_product_id_comparison,
     }
 
 # ----------------------------------------------------------------------
@@ -310,7 +320,7 @@ def print_product_field_audit_summary(results):
                     f"      Values linked to multiple {association['related_field']} "
                     f"values: {association['values_with_multiple_associations']:,}"
                 )
-
+        """
         # Keep the overall counts together before printing examples.
         print(f"\n  {source_name.upper()} EXAMPLES")
 
@@ -327,7 +337,35 @@ def print_product_field_audit_summary(results):
                         f"      Multiple {association['related_field']} values: "
                         f"{example}"
                     )
+        """
 
+# ----------------------------------------------------------------------
+# PRINT_UPC_PRODUCT_ID_COMPARISON
+# ----------------------------------------------------------------------
+
+def print_upc_product_id_comparison(results):
+
+    print("\nUPCS ASSOCIATED WITH MULTIPLE PRODUCT IDS")
+
+    audit = results["upc_product_id_comparison"]
+
+    print(
+        "  UPCs with multiple product IDs: "
+        f"{audit['upcs_with_multiple_product_ids']:,}"
+    )
+
+    for example in audit["examples"]:
+        print(f"\n  UPC: {example['product_upc']}")
+
+        for product in example["products"]:
+            print(
+                f"    Product ID {product['product_id']}: "
+                f"{product['distinct_lot_count']:,} lots, "
+                f"{product['distinct_auction_count']:,} auctions"
+            )
+
+            for name in product["product_names"]:
+                print(f"      {name}")
 # ----------------------------------------------------------------------
 # PRINT_AUCTION_AUDIT_SUMMARY
 # ----------------------------------------------------------------------
@@ -414,6 +452,12 @@ def print_auction_audit_summary(results):
     # ------------------------------------------------------------------
 
     print_product_field_audit_summary(results)
+
+    # ------------------------------------------------------------------
+    # 6. UPC TO PRODUCT ID COMPARISON
+    # ------------------------------------------------------------------
+
+    print_upc_product_id_comparison(results)
 
 # ----------------------------------------------------------------------
 # MAIN

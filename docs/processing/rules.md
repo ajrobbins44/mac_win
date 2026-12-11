@@ -1,7 +1,7 @@
 
-# Validation and Normalization Rules
+## Validation and Normalization Rules
 
-## Identifiers
+### Identifiers
 
 | Concern | Rule |
 |---|---|
@@ -16,7 +16,7 @@
 | Reruns | Update an existing record using its primary key rather than inserting a duplicate. |
 | Import verification | Compare expected eligible staging keys with processed keys for the import. Report missing and unexpected keys; matching counts alone are insufficient. |
 
-## Provenance
+### Provenance
 
 | Concern | Rule |
 |---|---|
@@ -33,7 +33,7 @@
 | Error reporting | Include the source database, endpoint/table, record identifier, and reason in processing validation errors. |
 | Source preservation | Keep staging observations unchanged when normalizing, consolidating, excluding, or correcting processed records. Document any approved corrections. |
 
-## Timestamps
+### Timestamps
 
 | Concern | Rule |
 |---|---|
@@ -45,7 +45,7 @@
 | Precision | Retain exactly three fractional-second digits in stored timestamps using timespec="milliseconds". |
 | Missing values | Preserve None as SQL NULL for optional fields. Reject invalid populated timestamps and missing required timestamps. |
 
-## Calendar dates
+### Calendar dates
 
 | Concern | Rule |
 |---|---|
@@ -57,3 +57,20 @@
 | Corrections | Do not calculate replacement dates from a general pickup policy or another field without a confirmed correction rule. |
 | Meaning | A calendar date does not establish an exact deadline hour. Do not add midnight or an end-of-day cutoff. |
 | Disagreements | Preserve the selected source value and document unresolved discrepancies. |
+
+## Design Rules
+
+### Prediction Time Features and Eligibility
+
+| Concern | Rule |
+|---|---|
+| Information availability | Use a value as a predictor only when its availability at or before the prediction checkpoint is established. A value’s presence in a historical response does not establish when it became available. |
+| Outcome information | Exclude actual closing time, actual duration, final winning bid, final bid totals, and other eventual outcomes from earlier-time predictors for that lot. Retain them where needed for labels, eligibility checks, or retrospective analysis. |
+| Bid-event cutoff | Calculate checkpoint features using only usable bid events timestamped at or before the checkpoint. Exclude later events. |
+| Schedule interpretation | Establish which fields represent bidding start and scheduled lot close before calculating durations or checkpoints. Do not assume auction launch equals bidding start or that auction close equals scheduled lot close. |
+| Schedule updates | Use the schedule known at the checkpoint. Do not substitute a final updated closing schedule unless its availability at that checkpoint is established. |
+| Duration definitions | Document the start, end, unit, and missing-value handling for each duration. Distinguish scheduled duration, elapsed time, scheduled time remaining, and actual duration. |
+| Active-lot eligibility | Generate a prediction only when the lot meets the documented checkpoint requirements and has not already closed. A retrospective actual-close check may determine eligibility without making actual close a predictor. |
+| Historical product features | Use only earlier completed sales whose outcomes would have been available by the checkpoint. Do not include the current lot’s outcome or later sales. |
+| Derived-feature calculations | Calculate features from the final selected, normalized source values. Keep checkpoint-dependent values in the checkpoint feature-building stage rather than repeating them as static lot attributes. |
+| Unconfirmed explanations | Do not infer an instant-win purchase or another closing reason solely because actual close precedes scheduled close. Require supporting source evidence. |

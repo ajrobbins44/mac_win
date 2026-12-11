@@ -1,9 +1,9 @@
 
 # ----------------------------------------------------------------------
-# VALIDATE_BOOLEAN
+# VALIDATE_NONNULL_BOOLEAN
 # ----------------------------------------------------------------------
 
-def validate_boolean(value, field: str) -> int:
+def validate_nonnull_boolean(value, field: str) -> int:
     """Require a Boolean or integer 0/1 and return integer 0/1."""
 
     # Check the type explicitly so floats such as 1.0 are rejected.
@@ -14,25 +14,25 @@ def validate_boolean(value, field: str) -> int:
         )
 
     return int(value)
-
+    
 # ----------------------------------------------------------------------
-# VALIDATE_BOOLEAN_FIELDS
+# VALIDATE_NONNULL_BOOLEAN_FIELDS
 # ----------------------------------------------------------------------
 
-def validate_boolean_fields(row, fields) -> dict[str, int]:
+def validate_nonnull_boolean_fields(row, fields) -> dict[str, int]:
     """Validate the specified Boolean fields and return integer 0/1 values."""
 
     return {
-        field: validate_boolean(row[field], field)
+        field: validate_nonnull_boolean(row[field], field)
         for field in fields
     }
 
 # ---------------------------------------------------------
-# VALIDATE_POSITIVE_INTEGERS
+# VALIDATE_NONNULL_POSITIVE_INTEGERS
 # ---------------------------------------------------------
 
-def validate_positive_integers(row, fields) -> dict[str, int]:
-    """Return the specified fields after validating positive integer values."""
+def validate_nonnull_positive_integers(row, fields) -> dict[str, int]:
+    """Require positive integers; reject None and Boolean values."""
 
     validated = {}
 
@@ -49,11 +49,36 @@ def validate_positive_integers(row, fields) -> dict[str, int]:
     return validated
 
 # ---------------------------------------------------------
-# VALIDATE_NONNEGATIVE_INTEGERS
+# VALIDATE_NULLABLE_POSITIVE_INTEGERS
+# ---------------------------------------------------------
+def validate_nullable_positive_integers(row, fields):
+    """Require positive integers when populated, or preserve None."""
+
+    validated = {}
+
+    for field in fields:
+        value = row[field]
+
+        if value is None:
+            validated[field] = None
+            continue
+
+        if type(value) is not int or value <= 0:
+            raise ValueError(
+                f"{field} must be a positive integer or None, "
+                f"got {value!r}"
+            )
+
+        validated[field] = value
+
+    return validated
+
+# ---------------------------------------------------------
+# VALIDATE_NONNULL_NONNEGATIVE_INTEGERS
 # ---------------------------------------------------------
 
-def validate_nonnegative_integers(row, fields) -> dict[str, int]:
-    """Return the specified fields after validating non-negative integer values."""
+def validate_nonnull_nonnegative_integers(row, fields) -> dict[str, int]:
+    """Require nonnegative integers; reject None and Boolean values."""
     
     validated = {}
 
@@ -70,39 +95,40 @@ def validate_nonnegative_integers(row, fields) -> dict[str, int]:
     return validated
 
 # ---------------------------------------------------------
-# VALIDATE_NONEMPTY_TEXT_FIELDS
+# VALIDATE_NULLABLE_NONNEGATIVE_INTEGERS
 # ---------------------------------------------------------
 
-def validate_nonempty_text_fields(row, fields) -> dict[str, str]:
-    """Return trimmed text values, rejecting missing or blank text."""
+def validate_nullable_nonnegative_integers(
+    row,
+    fields,
+) -> dict[str, int | None]:
+    """Require nonnegative integers when populated, or preserve None."""
 
     validated = {}
 
     for field in fields:
         value = row[field]
 
-        if not isinstance(value, str) or not value.strip():
+        if value is None:
+            validated[field] = None
+            continue
+
+        if type(value) is not int or value < 0:
             raise ValueError(
-                f"{field} must contain nonempty text, got {value!r}"
+                f"{field} must be a non-negative integer or None, "
+                f"got {value!r}"
             )
-        validated[field] = value.strip()
+
+        validated[field] = value
 
     return validated
-        
+
 # ---------------------------------------------------------
 # VERIFY_KEYS_MATCH
 # ---------------------------------------------------------
 
 def verify_keys_match(expected_keys, actual_keys, *, context):
-    """
-    Verify that the actual keys match the expected keys.
-
-    Args:
-        expected_keys (iterable): The expected set of keys.
-        actual_keys (iterable): The actual set of keys.
-        context (str): A descriptive context for the error message.
-        
-    """
+    """Raise ValueError when imported keys differ from the expected keys."""
     expected = set(expected_keys)
     actual = set(actual_keys)
 

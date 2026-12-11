@@ -221,4 +221,50 @@ auction_lots = Table(
         Text,
         nullable=True,
     ),
+    Column(
+        "current_location_id",
+        Integer,
+        nullable=False,
+    ),
+
+    Column(
+        "product_name",
+        Text,
+        nullable=True,
+    ),
+    Column(
+        "product_id",
+        Integer,
+        nullable=True,
+    ),
+    Column(
+        "product_upc",
+        Text,
+        nullable=False,
+    ),
+    Column(
+        "is_transferable",
+        Integer,
+        nullable=False,
+    ),
+    Column(
+        "is_partial",
+        Integer,
+        nullable=False,
+    ),
+    Column(
+        "total_bids_count",
+        Integer,
+        nullable=False,
+    ),
+    Column(
+        "unique_bidders_count",
+        Integer,
+        nullable=True,
+    ),
+    Column(
+        "winning_bid_amount_cents",
+        Integer,
+        nullable=True,
+    ),
 )

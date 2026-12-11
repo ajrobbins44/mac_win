@@ -17,13 +17,24 @@ from processing.helpers.temporal import (
 )
 
 from processing.helpers.validation import (
-    validate_positive_integers,
-    validate_nonempty_text_fields,
+    validate_nonnull_positive_integers,
+    validate_nullable_positive_integers,
+    validate_nonnull_boolean_fields,
+    validate_nullable_nonnegative_integers,
+    validate_nonnull_nonnegative_integers,
+)
+
+from processing.helpers.normalize import (
+    normalize_nonnull_text_fields,
+    normalize_nullable_text_fields,
+    normalize_nonnull_cents_fields,
+    normalize_nullable_cents_fields,
 )
 
 #----------------------------------------------------------------------
 # VALIDATE_LOT_IDENTIFIER_AGREEMENT
 #----------------------------------------------------------------------
+
 def validate_lot_identifier_agreement(existing_values, incoming_values):
     """Ensure that the lot_number and auction_id match between existing and incoming values."""
 
@@ -82,7 +93,7 @@ def find_eligible_auction_ids(source, target, excluded_auction_ids):
 def prepare_auction_lot_values(row):
     """Validate and transform one staging auction lot into processed values."""
 
-    identifiers = validate_positive_integers(
+    identifiers = validate_nonnull_positive_integers(
         row,
         (
             "lot_id",
@@ -90,11 +101,37 @@ def prepare_auction_lot_values(row):
         ),
     )
 
-    text_values = validate_nonempty_text_fields(
+    nullable_identifiers = validate_nullable_positive_integers(
+        row,
+        ("current_location_id",),
+    )
+
+    # product_id exists only in detail rows.
+    nullable_identifiers["product_id"] = None
+
+    if "product_id" in row:
+        nullable_identifiers.update(
+            validate_nullable_positive_integers(
+                row,
+                ("product_id",),
+            )
+        )
+
+    # Values must be a valid string
+    text_values = normalize_nonnull_text_fields(
         row,
         (
             "lot_number",
         ),
+    )
+
+    # Values may be a valid string or None
+    nullable_text_values = normalize_nullable_text_fields(
+        row,
+        (
+            "product_name",
+            "product_upc",
+        )
     )
 
     # Must be parsed into a datetime for comparison with closing timestamp
@@ -119,16 +156,56 @@ def prepare_auction_lot_values(row):
         ],
     )
 
+    boolean_values = validate_nonnull_boolean_fields(
+        row,
+        (
+            "is_transferable_source",
+            "is_partial_source",
+        ),
+    )
+
+    count_values = validate_nonnull_nonnegative_integers(
+        row,
+        (
+            "total_bids_source", 
+        ),
+    )
+
+    nullable_count_values = validate_nullable_nonnegative_integers(
+        row,
+        (
+            "unique_bidders_source", 
+        )
+    )
+
+    monetary_values = normalize_nullable_cents_fields (
+        row,
+        (
+            "winning_bid_amount_source", 
+        ),
+    )
+
     return {
         **identifiers,
+        **nullable_identifiers,
         **text_values,
+        **nullable_text_values,
+        "product_id": nullable_identifiers["product_id"],
         "expected_close_at_local": local_timestamps[
             "expected_close_date_source"
         ],
         "actual_close_at_local": local_timestamps[
             "closed_date_source"
         ],
+        "is_transferable": boolean_values["is_transferable_source"],
+        "is_partial": boolean_values["is_partial_source"],
 
+        # Exclude final counts from earlier predictions
+        "total_bids_count": count_values["total_bids_source"],
+        "unique_bidders_count": nullable_count_values["unique_bidders_source"],
+
+        # The prediction target
+        "winning_bid_amount_cents": monetary_values["winning_bid_amount_source"],
     }
     
 # ----------------------------------------------------------------------
@@ -226,7 +303,7 @@ def import_auction_lots(
                     )
 
                     # Replace fallback values with non-None preferred values.
-                    # Keep fallback values where the preferred source has None.
+                    # Keep fallback values whenever the preferred source is None.
                     existing_values.update({
                         field: value
                         for field, value in lot_values.items()

@@ -115,8 +115,8 @@ def test_import_maps_fields_and_converts_timestamps(
     assert saved["auction_id"] == 100
     assert saved["auction_number"] == "HEA2602-01-A1"
     assert saved["collection_run_id"] == run_id_map[1]
-    assert saved["response_collected_at_utc"] == (
-        auction_values["response_collected_at_utc"]
+    assert saved["response_collected_at_local"] == (
+        auction_values["response_collected_at_local"]
     )
 
     # UTC-to-Henderson conversion moves the opening to the previous day.
@@ -283,7 +283,7 @@ def test_reimport_updates_existing_auction(
         ("closing_date_source", "invalid timestamp"),
         ("date_launched_source", "invalid timestamp"),
         ("abandon_date_source", "invalid timestamp"),
-        ("response_collected_at_utc", "invalid timestamp"),
+        ("response_collected_at_local", "invalid timestamp"),
     ],
 )
 
@@ -301,9 +301,6 @@ def test_preparation_rejects_invalid_fields(
             auction_values,
             processed_run_id=10,
             target_building_ids="[24]",
-            reference_time=datetime(
-                2026, 11, 1, tzinfo=timezone.utc
-            ),
         )
 
 # ----------------------------------------------------------------------
@@ -319,9 +316,6 @@ def test_preparation_trims_auction_number(auction_values):
         auction_values,
         processed_run_id=10,
         target_building_ids="[24]",
-        reference_time=datetime(
-            2026, 11, 1, tzinfo=timezone.utc
-        ),
     )
 
     assert prepared["auction_number"] == "HEA2602-01-A1"
@@ -348,9 +342,6 @@ def test_preparation_accepts_zero_timing_values(auction_values):
         auction_values,
         processed_run_id=10,
         target_building_ids="[24]",
-        reference_time=datetime(
-            2026, 11, 1, tzinfo=timezone.utc
-        ),
     )
 
     for field in timing_fields:
@@ -373,9 +364,6 @@ def test_preparation_rejects_building_outside_run_scope(
             auction_values,
             processed_run_id=10,
             target_building_ids="[24]",
-            reference_time=datetime(
-                2026, 11, 1, tzinfo=timezone.utc
-            ),
         )
 
 
@@ -421,9 +409,6 @@ def test_preparation_validates_schedule(
             auction_values,
             processed_run_id=10,
             target_building_ids="[24]",
-            reference_time=datetime(
-                2026, 11, 1, tzinfo=timezone.utc
-            ),
         )
 
 
@@ -445,9 +430,6 @@ def test_preparation_uses_summer_offset(auction_values):
         auction_values,
         processed_run_id=10,
         target_building_ids="[24]",
-        reference_time=datetime(
-            2026, 11, 1, tzinfo=timezone.utc
-        ),
     )
 
     assert prepared["scheduled_open_at_local"] == (

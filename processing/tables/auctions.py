@@ -20,10 +20,13 @@ from processing.helpers.temporal import (
 )
 from processing.helpers.validation import (
     verify_keys_match,
-    validate_positive_integers,
-    validate_nonempty_text_fields,
-    validate_boolean_fields,
-    validate_nonnegative_integers
+    validate_nonnull_positive_integers,
+    validate_nonnull_boolean_fields,
+    validate_nonnull_nonnegative_integers
+)
+
+from processing.helpers.normalize import (
+    normalize_nonnull_text_fields,
 )
 
 
@@ -122,9 +125,10 @@ def prepare_auction_values(
     processed_run_id,
     target_building_ids,
 ):
-    """Validate and transform one staging auction into processed values."""
+    """Validate/normalize and transform one staging auction into processed values."""
 
-    text_values = validate_nonempty_text_fields(
+    # Values must be a valid string
+    text_values = normalize_nonnull_text_fields(
         row,
         ("auction_number",),
     )
@@ -134,7 +138,6 @@ def prepare_auction_values(
         row["response_collected_at_utc"], 
         "response_collected_at_utc"
     )
-    
     
     # Validate that the auction is complete using the date 
     # collected as the reference point in time.
@@ -169,7 +172,7 @@ def prepare_auction_values(
         reference_time=reference_time,
     )
 
-    identifiers = validate_positive_integers(
+    identifiers = validate_nonnull_positive_integers(
         row,
         (
             "auction_id",
@@ -183,7 +186,7 @@ def prepare_auction_values(
         target_building_ids=target_building_ids,
     )
 
-    boolean_values = validate_boolean_fields(
+    boolean_values = validate_nonnull_boolean_fields(
         row,
         (
             "allow_transfers_source",
@@ -191,7 +194,7 @@ def prepare_auction_values(
         ),
     )
 
-    timing_values = validate_nonnegative_integers(
+    timing_values = validate_nonnull_nonnegative_integers(
         row,
         (
             "stagger_close_seconds",

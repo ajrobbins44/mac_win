@@ -550,7 +550,7 @@ def audit_product_fields(monthly_results, *, sample_limit=3):
                             "examples": [],
                         }
 
-                    # Will fill the inner group with the current row's data.
+                    # Get the inner group for the current value_groups key.
                     group = value_groups[key]
 
                     # Add the current row to the group's examples if it hasn't been 
@@ -640,3 +640,103 @@ def audit_product_fields(monthly_results, *, sample_limit=3):
         results[source_name] = source_results
 
     return results
+
+# ----------------------------------------------------------------------
+# AUDIT_UPCS_WITH_MULTIPLE_PRODUCT_IDS
+# ----------------------------------------------------------------------
+def audit_upcs_with_multiple_product_ids(
+    monthly_results,
+    *,
+    sample_limit=5,
+):
+    """Compare product names for UPCs associated with multiple product IDs."""
+
+    products_by_upc = {}
+
+    for database_name, database_results in monthly_results.items():
+
+        observations = database_results[
+            "product_field_observations"
+        ]
+
+        # Use "detail" because product_id field is unique 
+        # to the detail source table.
+        detail_rows = observations["detail"]
+
+        for row in detail_rows:
+            upc = _product_audit_value(row["product_upc"])
+            product_id = row["product_id"]
+            product_name = _product_audit_value(
+                row["product_name"]
+            )
+
+            if upc is None or product_id is None:
+                continue
+
+            # Initialize the UPC entry if it doesn't exist yet.
+            if upc not in products_by_upc:
+                products_by_upc[upc] = {}
+
+            # Get the inner dictionary of products for this UPC.
+            products = products_by_upc[upc]
+
+            if product_id not in products:
+                products[product_id] = {
+                    "lot_ids": set(),
+                    "auction_ids": set(),
+                    "product_names": set(),
+                }
+
+            product = products[product_id]
+
+            # Sets prevent repeated monthly observations from
+            # counting the same lot or auction more than once.
+            product["lot_ids"].add(row["lot_id"])
+            product["auction_ids"].add(row["auction_id"])
+
+            if product_name is not None:
+                product["product_names"].add(product_name)
+
+    multiple_id_upcs = [
+        upc
+        for upc, products in products_by_upc.items()
+        if len(products) > 1
+    ]
+
+    # Show frequently occurring UPCs first.
+    multiple_id_upcs.sort(
+        key=lambda upc: (
+            -sum(
+                len(product["lot_ids"])
+                for product in products_by_upc[upc].values()
+            ),
+            upc,
+        )
+    )
+
+    return {
+        "upcs_with_multiple_product_ids": len(multiple_id_upcs),
+        "examples": [
+            {
+                "product_upc": upc,
+                "products": [
+                    {
+                        "product_id": product_id,
+                        "distinct_lot_count": len(
+                            product["lot_ids"]
+                        ),
+                        "distinct_auction_count": len(
+                            product["auction_ids"]
+                        ),
+                        "product_names": sorted(
+                            product["product_names"]
+                        ),
+                    }
+                    for product_id, product in sorted(
+                        products_by_upc[upc].items()
+                    )
+                ],
+            }
+            for upc in multiple_id_upcs[:sample_limit]
+        ],
+    }
