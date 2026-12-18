@@ -1,12 +1,14 @@
 from sqlalchemy import Table, select
-
+from datetime import date, datetime
 from database.staging_tables import (
     staging_auctions,
     staging_lot_details,
     staging_lot_summaries,
 )
 
-
+# ----------------------------------------------------------------------
+# FIND_EXCLUDED_AUCTION_IDS
+# ----------------------------------------------------------------------
 def find_excluded_auction_ids(conn, *, excluded_date=None):
     """Find auction IDs whose auction number contains the excluded date."""
     if excluded_date is None:
@@ -19,6 +21,9 @@ def find_excluded_auction_ids(conn, *, excluded_date=None):
     )
     return set(conn.execute(stmt).scalars())
 
+# ----------------------------------------------------------------------
+# RETAINED_LOT_IDS_QUERY
+# ----------------------------------------------------------------------
 
 def retained_lot_ids_query(excluded_auction_ids):
     """Select lot IDs belonging to retained auctions in this staging file."""

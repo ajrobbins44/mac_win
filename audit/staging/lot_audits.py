@@ -1,5 +1,6 @@
-from collections import Counter
+from collections import Counter, defaultdict
 from sqlalchemy.engine import Connection
+from decimal import Decimal, InvalidOperation
 from sqlalchemy import (
     Integer,
     func,
@@ -10,9 +11,14 @@ from database.staging_tables import (
     staging_auctions,
     staging_lot_summaries,
     staging_lot_details,
+    staging_bid_events,
 )
 
-from processing.helpers.temporal import parse_utc_timestamp
+from processing.helpers.temporal import (
+    parse_utc_timestamp, 
+    HENDERSON_TIMEZONE
+)
+
 
 
 # ---------------------------------------------------------
@@ -663,3 +669,494 @@ def audit_lot_auction_comparison(
                 )
 
         return comparison_audit_results
+
+# ----------------------------------------------------------------------
+# COLLECT_DIMENSION_OBSERVATIONS
+# ----------------------------------------------------------------------
+
+def collect_dimension_observations(
+    conn,
+):
+    """Identify and count individual dimensions values for eligible 
+    auction lots from source detail tables.
+    """
+
+    observations = {}
+
+    stmt = (
+        select(
+            staging_lot_details.c.dimensions_text,
+            func.count().label("lot_count"),
+        )
+        .select_from(
+            staging_lot_details.join(
+                staging_auctions,
+                staging_lot_details.c.auction_id
+                == staging_auctions.c.auction_id,
+            )
+        )
+        .where(
+            staging_auctions.c.auction_type_id == 1,
+        )
+        .group_by(staging_lot_details.c.dimensions_text)
+    )
+
+    rows = conn.execute(stmt).mappings()
+
+    try:
+        return [dict(row) for row in rows]
+    finally:
+        rows.close()
+
+
+# ----------------------------------------------------------------------
+# AUDIT_DIMENSIONS
+# ----------------------------------------------------------------------
+
+def audit_dimensions(monthly_results, *, sample_limit=20):
+    """Summarize dimensions coverage and common text values across databases."""
+
+    results = {}
+
+    value_counts = Counter()
+    examined_count = 0
+    null_count = 0
+    blank_count = 0
+
+    for database_name, database_results in monthly_results.items():
+        observations = database_results["dimension_observations"]
+
+        for observation in observations:
+            value = observation["dimensions_text"]
+            lot_count = observation["lot_count"]
+
+            examined_count += lot_count
+
+            if value is None:
+                null_count += lot_count
+                continue
+
+            # SQLite TEXT values should arrive as strings.
+            if not isinstance(value, str):
+                raise ValueError(
+                    f"{database_name}, staging_lot_details: "
+                    f"dimensions_text must be text or None, "
+                    f"got {value!r}"
+                )
+            
+            # Combine values that differ only in surrounding whitespace.
+            text = value.strip()
+
+            if not text:
+                blank_count += lot_count
+                continue
+
+            value_counts[text] += lot_count
+
+    return {
+        "examined_count": examined_count,
+        "null_count": null_count,
+        "blank_count": blank_count,
+        "populated_count": sum(value_counts.values()),
+        "distinct_text_count": len(value_counts),
+        "common_values": [
+            {
+                "dimensions_text": text,
+                "lot_count": lot_count,
+            }
+            for text, lot_count in value_counts.most_common(
+                sample_limit
+            )
+        ],
+    }
+
+# ----------------------------------------------------------------------
+# AUDIT_POSSIBLE_INSTANT_WINS
+# ----------------------------------------------------------------------
+
+def audit_possible_instant_wins(
+    conn,
+    database_name,
+    *,
+    sample_limit=5,
+):
+    """Find and summarize possible instant wins based on the criterias that actual 
+    close dates are null and the instant-win and winning bid amounts are identical.
+    """
+
+    counts = Counter({
+        "lots_examined": 0,
+        "missing_close": 0,
+        "present_close": 0,
+    })
+
+    # Each lot falls into one close-state and price-result combination.
+    for close_state in ("missing_close", "present_close"):
+        for price_result in (
+            "prices_match",
+            "prices_differ",
+            "price_missing",
+            "price_invalid",
+        ):
+            counts[f"{close_state}_{price_result}"] = 0
+
+    samples_by_result = {}
+
+    stmt = (
+        select(
+            staging_lot_details.c.lot_id,
+            staging_lot_details.c.auction_id,
+            staging_lot_details.c.closed_date_source,
+            staging_lot_details.c.instant_win_price_source,
+            staging_lot_details.c.winning_bid_amount_source,
+            staging_lot_details.c.lot_status_source,
+        )
+        .order_by(staging_lot_details.c.lot_id)
+    )
+
+    rows = conn.execute(stmt).mappings()
+
+    try:
+        for row in rows:
+            counts["lots_examined"] += 1
+
+            close_state = (
+                "missing_close"
+                if row["closed_date_source"] is None
+                else "present_close"
+            )
+            counts[close_state] += 1
+
+            amounts = {}
+            missing_fields = []
+            invalid_fields = []
+
+            for field in (
+                "instant_win_price_source",
+                "winning_bid_amount_source",
+            ):
+                value = row[field]
+
+                if value is None:
+                    missing_fields.append(field)
+                    continue
+
+                if not isinstance(value, str):
+                    invalid_fields.append(field)
+                    continue
+
+                text = value.strip()
+
+                if not text:
+                    missing_fields.append(field)
+                    continue
+
+                try:
+                    amount = Decimal(text)
+                except InvalidOperation:
+                    invalid_fields.append(field)
+                    continue
+
+                if not amount.is_finite() or amount < 0:
+                    invalid_fields.append(field)
+                    continue
+
+                amounts[field] = amount
+
+            if invalid_fields:
+                price_result = "price_invalid"
+            elif missing_fields:
+                price_result = "price_missing"
+            elif (
+                amounts["instant_win_price_source"]
+                == amounts["winning_bid_amount_source"]
+            ):
+                price_result = "prices_match"
+            else:
+                price_result = "prices_differ"
+
+            result_name = f"{close_state}_{price_result}"
+            counts[result_name] += 1
+
+            samples = samples_by_result.setdefault(
+                result_name,
+                [],
+            )
+
+            if len(samples) < sample_limit:
+                samples.append({
+                    **dict(row),
+                    "missing_price_fields": missing_fields,
+                    "invalid_price_fields": invalid_fields,
+                })
+
+    finally:
+        rows.close()
+
+    return {
+        "database_name": database_name,
+        "counts": dict(counts),
+        "samples_by_result": samples_by_result,
+    }
+
+# ---------------------------------------------------------
+# SUMMARIZE_BID_HISTORY_CONSISTENCY
+# ---------------------------------------------------------
+
+def summarize_bid_history_consistency(rows, database_name, *, sample_limit=3):
+    """Summarize one joined observation per lot, without changing values."""
+    counts = Counter({
+        "lots_examined": 0,
+        "lots_without_bid_events": 0,
+        "missing_actual_close_with_bid_events": 0,
+        "invalid_timestamp_values": 0,
+        "invalid_winning_amounts": 0,
+    })
+    end_differences = Counter()
+    seasonal_differences = defaultdict(Counter)
+    samples = defaultdict(list)
+    latest_gap_min = None
+    latest_gap_max = None
+
+    # -----------------------------------------------
+    # SAVE_SAMPLE
+    # -----------------------------------------------
+    def save_sample(category, row, **extra):
+        if len(samples[category]) < sample_limit:
+            samples[category].append({**dict(row), **extra})
+
+    for row in rows:
+        counts["lots_examined"] += 1
+
+        # Skip lots with no bid events.
+        if not row["event_count"]:
+            counts["lots_without_bid_events"] += 1
+            continue
+
+        timestamps = {}
+
+        for field in (
+            "expected_close_date_source",
+            "closed_date_source",
+            "earliest_bid_time",
+            "latest_bid_time",
+            "earliest_bid_lot_end_time",
+        ):
+            value = row[field]
+
+            # Skip any fields that have null values
+            if value is None:
+                timestamps[field] = None
+                continue
+
+            try:
+                # Attempt to parse the timestamp value into a UTC datetime object.
+                timestamps[field] = parse_utc_timestamp(value, field)
+
+            except (TypeError, ValueError) as exc:
+                # If parsing fails, record the invalid timestamp and save a sample for review.
+                counts["invalid_timestamp_values"] += 1
+                timestamps[field] = None
+                save_sample("invalid_timestamp", row, field=field, reason=str(exc))
+
+        # At this point, all timestamps are either parsed UTC datetime objects or None 
+        # if they were null or invalid.
+        expected = timestamps["expected_close_date_source"]
+
+        # Value takes time extensions into account and can be None in 
+        # some cases (e.g., if item was instant-win).
+        actual = timestamps["closed_date_source"]
+
+        # The end timestamp from the row attached to the lot's earliest 
+        # (smallest) bid lot end time.
+        earliest_end = timestamps["earliest_bid_lot_end_time"]
+
+        # The latest (largest) bid timestamp for the lot.
+        latest_bid = timestamps["latest_bid_time"]
+
+        if row["closed_date_source"] is None:
+            counts["missing_actual_close_with_bid_events"] += 1
+
+        if expected is not None and earliest_end is not None:
+
+            # Compare the difference between the earliest bid lot end time and 
+            # the expected close date.
+            difference = round((earliest_end - expected).total_seconds(), 3)
+            counts["expected_close_pairs_compared"] += 1
+            end_differences[difference] += 1
+
+            local = expected.astimezone(HENDERSON_TIMEZONE)
+            season = f"{local:%Y-%m}, Henderson offset {local:%z}"
+            seasonal_differences[season][difference] += 1
+
+            # Organize examples by their difference in seconds from the expected close date, 
+            # such as 0, +14400 (+4 hours), +18000 (+5 hours).
+            if difference in (0, 14400, 18000):
+                category = f"earliest_end_minus_expected_{difference:+g}_seconds"
+            else:
+                category = "earliest_end_minus_expected_other"
+            save_sample(category, row, difference_seconds=difference)
+
+        else:
+            counts["expected_close_pairs_unavailable"] += 1
+
+        if actual is not None and latest_bid is not None:
+
+            # Compare the gaps (difference) between the latest bid 
+            # time and the actual close date.
+            gap = round((latest_bid - actual).total_seconds(), 3)
+            counts["latest_bid_actual_close_pairs_compared"] += 1
+
+            # Track the minimum and maximum time gaps in seconds 
+            # between the latest bid time and the actual close date.
+            latest_gap_min = gap if latest_gap_min is None else min(latest_gap_min, gap)
+            latest_gap_max = gap if latest_gap_max is None else max(latest_gap_max, gap)
+
+            # Check if latest bid occurred after, before, or exactly at the actual close date.
+            relation = "after" if gap > 0 else "before" if gap < 0 else "equal"
+            counts[f"latest_bid_{relation}_actual_close"] += 1
+            if relation == "after":
+                save_sample("latest_bid_after_actual_close", row, difference_seconds=gap)
+        else:
+            counts["latest_bid_actual_close_pairs_unavailable"] += 1
+
+        winning_value = row["winning_bid_amount_source"]
+
+        # Skip rows with missing winning amounts.
+        if winning_value is None:
+            counts["missing_winning_amount"] += 1
+            continue
+
+        # Attempt to parse the winning amount as a non-negative finite Decimal.
+        try:
+            winning = Decimal(str(winning_value).strip())
+            if not winning.is_finite() or winning < 0:
+                raise ValueError("winning amount must be finite and nonnegative")
+        except (InvalidOperation, ValueError) as exc:
+            counts["invalid_winning_amounts"] += 1
+            save_sample("invalid_winning_amount", row, reason=str(exc))
+            continue
+
+        for field in ("maximum_bid_amount", "maximum_displayed_bid"):
+            value = row[field]
+
+            if value is None:
+                counts[f"{field}_missing"] += 1
+                continue
+
+            # The bid-event source fields are integer dollars, not cents.
+            if type(value) is not int or value < 0:
+                counts[f"{field}_invalid"] += 1
+                save_sample("invalid_bid_amount", row, field=field)
+                continue
+
+            # Compare the bid amount to the winning amount to determine if 
+            # it matches, is above, or below.
+            difference = Decimal(value) - winning
+            relation = "matches" if difference == 0 else "above" if difference > 0 else "below"
+            counts[f"{field}_{relation}_winning"] += 1
+            if relation != "matches":
+                save_sample(
+                    f"{field}_{relation}_winning", row,
+                    difference_dollars=str(difference),
+                )
+                
+    # -----------------------------------------------
+    # DESCRIBE_DIFFERENCES
+    # -----------------------------------------------
+    def describe_differences(counter):
+        return [
+            {"difference_seconds": difference, "lot_count": count}
+            for difference, count in counter.most_common(10)
+        ]
+
+    return {
+        "database_name": database_name,
+        "counts": dict(counts),
+        "earliest_end_minus_expected": {
+            "compared_lots": sum(end_differences.values()),
+            "distinct_differences": len(end_differences),
+            "common_differences": describe_differences(end_differences),
+            "other_lots": sum(count for _, count in end_differences.most_common()[10:]),
+        },
+        "seasonal_earliest_end_minus_expected": {
+            season: {
+                "compared_lots": sum(differences.values()),
+                "common_differences": describe_differences(differences),
+                "other_lots": sum(count for _, count in differences.most_common()[10:]),
+            }
+            for season, differences in sorted(seasonal_differences.items())
+        },
+        "latest_bid_minus_actual_close_seconds_min": latest_gap_min,
+        "latest_bid_minus_actual_close_seconds_max": latest_gap_max,
+        "samples_by_result": dict(samples),
+    }
+
+# ----------------------------------------------------------------------
+# AUDIT_BID_HISTORY_CONSISTENCY
+# ----------------------------------------------------------------------
+
+def audit_bid_history_consistency(conn, database_name, *, sample_limit=3):
+    """Compare detail timestamps/prices with bid histories in one database.
+
+    Examine all detail lots, including those without events. Observations
+    from overlapping files remain separate. Min/max timestamp selection
+    assumes the fixed-width UTC source format checked by timestamp audits.
+    """
+    bids = staging_bid_events
+    details = staging_lot_details
+
+    # One aggregate record per lot, rather than loading all bid events.
+    history = (
+        select(
+            bids.c.lot_id,
+            func.count().label("event_count"),
+            func.min(bids.c.bid_time_source).label("earliest_bid_time"),
+            func.max(bids.c.bid_time_source).label("latest_bid_time"),
+            func.max(bids.c.bid_amount_source).label("maximum_bid_amount"),
+            func.max(bids.c.displayed_bid_source).label("maximum_displayed_bid"),
+        )
+        .group_by(bids.c.lot_id)
+        .subquery()
+    )
+
+    # Select the end time belonging to the earliest timestamped event.
+    # Do not use MIN(lot_end_time), which could belong to another event.
+    earliest_end = (
+        select(bids.c.lot_end_time_source)
+        .where(
+            bids.c.lot_id == details.c.lot_id,
+            bids.c.bid_time_source.is_not(None),
+        )
+        .order_by(bids.c.bid_time_source, bids.c.bid_sequence)
+        .limit(1)
+        .correlate(details)
+        .scalar_subquery()
+    )
+
+    stmt = (
+        select(
+            details.c.lot_id,
+            details.c.auction_id,
+            details.c.expected_close_date_source,
+            details.c.closed_date_source,
+            details.c.winning_bid_amount_source,
+            details.c.lot_status_source,
+            history.c.event_count,
+            history.c.earliest_bid_time,
+            history.c.latest_bid_time,
+            history.c.maximum_bid_amount,
+            history.c.maximum_displayed_bid,
+            earliest_end.label("earliest_bid_lot_end_time"),
+        )
+        .select_from(details.outerjoin(history, details.c.lot_id == history.c.lot_id))
+        .order_by(details.c.lot_id)
+    )
+
+    rows = conn.execute(stmt).mappings()
+    try:
+        return summarize_bid_history_consistency(
+            rows, database_name, sample_limit=sample_limit
+        )
+    finally:
+        rows.close()

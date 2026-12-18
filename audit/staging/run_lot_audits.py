@@ -1,7 +1,11 @@
 from collections import Counter, defaultdict
 from audit.staging.lot_audits import(
+    audit_dimensions,
     audit_shared_lot_fields,
     audit_lot_auction_comparison,
+    audit_possible_instant_wins,
+    audit_bid_history_consistency,
+    collect_dimension_observations,
     sample_shared_field_disagreements,
     find_summaries_without_details,
 )
@@ -90,6 +94,35 @@ def audit_lot_data(conn, database_name):
         find_summaries_without_details(conn)
     )
 
+    # ------------------------------------------------------------------
+    # 4. COLLECT DIMENSION OBSERVATIONS
+    # ------------------------------------------------------------------
+    
+    results["dimension_observations"] = (
+        collect_dimension_observations(
+            conn=conn,
+        )
+    )
+
+    # ------------------------------------------------------------------
+    # 5. POSSIBLE INSTANT WINS
+    # ------------------------------------------------------------------
+
+    results["possible_instant_wins"] = audit_possible_instant_wins(
+        conn=conn,
+        database_name=database_name,
+    )
+
+    # ------------------------------------------------------------------
+    # 6. BID HISTORY CONSISTENCY
+    # ------------------------------------------------------------------
+
+    results["bid_history_consistency"] = audit_bid_history_consistency(
+        conn=conn,
+        database_name=database_name,
+        sample_limit=3,
+    )
+    
     return results
 
 # ----------------------------------------------------------------------
@@ -107,8 +140,11 @@ def audit_lots_across_databases(databases=None):
         audit_function=audit_lot_data,
     )
 
+    dimensions = audit_dimensions(monthly_results)
+    
     return {
         "databases": monthly_results,
+        "dimensions": dimensions,
     }
 
 # ----------------------------------------------------------------------
@@ -249,6 +285,60 @@ def combine_lot_auction_results(monthly_results):
             }
 
     return list(grouped_results.values())
+
+# ----------------------------------------------------------------------
+# PRINT_BID_HISTORY_CONSISTENCY
+# ----------------------------------------------------------------------
+
+def print_bid_history_consistency(monthly_results):
+    """Print combined counts and timestamp evidence for each database."""
+    print("\n6. BID HISTORY / LOT CONSISTENCY")
+    combined_counts = Counter()
+    for database_name, database_results in monthly_results.items():
+        combined_counts.update(database_results["bid_history_consistency"]["counts"])
+    for field, count in sorted(combined_counts.items()):
+        print(f"  {field}: {count:,}")
+
+    for database_name, database_results in monthly_results.items():
+        findings = database_results["bid_history_consistency"]
+        print(f"\n  {database_name}")
+        print("    Earliest event end minus detail expected close:")
+        distribution = findings["earliest_end_minus_expected"]
+        for example in distribution["common_differences"]:
+            print(
+                f"      {example['difference_seconds']:+,.3f} seconds: "
+                f"{example['lot_count']:,} lots"
+            )
+        print(f"      Other differences: {distribution['other_lots']:,} lots")
+
+        print("    By expected-close local month and Henderson offset:")
+        for season, distribution in findings[
+            "seasonal_earliest_end_minus_expected"
+        ].items():
+            print(f"      {season} ({distribution['compared_lots']:,} pairs)")
+            for example in distribution["common_differences"]:
+                print(
+                    f"        {example['difference_seconds']:+,.3f} seconds: "
+                    f"{example['lot_count']:,} lots"
+                )
+            if distribution["other_lots"]:
+                print(f"        Other differences: {distribution['other_lots']:,} lots")
+
+        print(
+            "    Latest bid minus actual close, seconds: "
+            f"min={findings['latest_bid_minus_actual_close_seconds_min']}, "
+            f"max={findings['latest_bid_minus_actual_close_seconds_max']}"
+        )
+
+    print("\n  Examples (one per result category across databases):")
+    printed_categories = set()
+    for database_name, database_results in monthly_results.items():
+        findings = database_results["bid_history_consistency"]
+        for category, examples in findings["samples_by_result"].items():
+            if category not in printed_categories and examples:
+                print(f"    {database_name}, {category}: {examples[0]}")
+                printed_categories.add(category)
+
 
 # ----------------------------------------------------------------------
 # PRINT_LOT_AUDIT_SUMMARY
@@ -464,6 +554,73 @@ def print_lot_audit_summary(results):
             )
 
     print(f"  Total missing detail records: {missing_total:,}")
+
+    # ------------------------------------------------------------------
+    # 4. COLLECT DIMENSIONS OBSERVATIONS
+    # ------------------------------------------------------------------
+
+    print("\n4. DIMENSIONS TEXT")
+
+    dimension_results = results["dimensions"]
+
+    for label, field in (
+        ("Lots examined", "examined_count"),
+        ("NULL values", "null_count"),
+        ("Blank values", "blank_count"),
+        ("Populated values", "populated_count"),
+        ("Distinct populated values", "distinct_text_count"),
+    ):
+        print(f"  {label}: {dimension_results[field]:,}")
+
+    print("\n  Most common populated values:")
+
+    for example in dimension_results["common_values"]:
+        print(
+            f"    {example['dimensions_text']!r}: "
+            f"{example['lot_count']:,} lots"
+        )
+
+    # ------------------------------------------------------------------
+    # 5. POSSIBLE INSTANT WINS
+    # ------------------------------------------------------------------
+
+    print("\n5. POSSIBLE INSTANT WINS")
+
+    combined_counts = Counter()
+
+    for database_name, database_results in monthly_results.items():
+        audit_results = database_results["possible_instant_wins"]
+        combined_counts.update(audit_results["counts"])
+
+    for field, count in combined_counts.items():
+        print(f"  {field}: {count:,}")
+
+    print("\n  Examples:")
+
+    # Limit examples across all databases for each result category.
+    examples_printed = Counter()
+
+    for database_name, database_results in monthly_results.items():
+        audit_results = database_results["possible_instant_wins"]
+
+        for result_name, samples in audit_results[
+            "samples_by_result"
+        ].items():
+            for example in samples:
+                if examples_printed[result_name] >= 5:
+                    break
+
+                print(
+                    f"    {database_name}, {result_name}: "
+                    f"{example}"
+                )
+                examples_printed[result_name] += 1
+
+    # ------------------------------------------------------------------
+    # 6. BID HISTORY CONSISTENCY
+    # ------------------------------------------------------------------
+
+    print_bid_history_consistency(monthly_results)
 
 # ----------------------------------------------------------------------
 # MAIN
