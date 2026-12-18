@@ -292,10 +292,14 @@ def combine_lot_auction_results(monthly_results):
 
 def print_bid_history_consistency(monthly_results):
     """Print combined counts and timestamp evidence for each database."""
+
     print("\n6. BID HISTORY / LOT CONSISTENCY")
+
     combined_counts = Counter()
+
     for database_name, database_results in monthly_results.items():
         combined_counts.update(database_results["bid_history_consistency"]["counts"])
+
     for field, count in sorted(combined_counts.items()):
         print(f"  {field}: {count:,}")
 
@@ -304,6 +308,7 @@ def print_bid_history_consistency(monthly_results):
         print(f"\n  {database_name}")
         print("    Earliest event end minus detail expected close:")
         distribution = findings["earliest_end_minus_expected"]
+
         for example in distribution["common_differences"]:
             print(
                 f"      {example['difference_seconds']:+,.3f} seconds: "
@@ -312,15 +317,18 @@ def print_bid_history_consistency(monthly_results):
         print(f"      Other differences: {distribution['other_lots']:,} lots")
 
         print("    By expected-close local month and Henderson offset:")
+
         for season, distribution in findings[
             "seasonal_earliest_end_minus_expected"
         ].items():
             print(f"      {season} ({distribution['compared_lots']:,} pairs)")
+
             for example in distribution["common_differences"]:
                 print(
                     f"        {example['difference_seconds']:+,.3f} seconds: "
                     f"{example['lot_count']:,} lots"
                 )
+
             if distribution["other_lots"]:
                 print(f"        Other differences: {distribution['other_lots']:,} lots")
 
@@ -331,10 +339,14 @@ def print_bid_history_consistency(monthly_results):
         )
 
     print("\n  Examples (one per result category across databases):")
+
     printed_categories = set()
+
     for database_name, database_results in monthly_results.items():
         findings = database_results["bid_history_consistency"]
+
         for category, examples in findings["samples_by_result"].items():
+            
             if category not in printed_categories and examples:
                 print(f"    {database_name}, {category}: {examples[0]}")
                 printed_categories.add(category)

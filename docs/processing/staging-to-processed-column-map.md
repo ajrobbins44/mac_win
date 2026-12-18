@@ -121,10 +121,11 @@ Notes to document later: response collection timestamps always in utc. All other
 | `staging_lot_details.detail_image_count` | Candidate image-count field | Investigate | Pending audit | Validate nonnegative counts and determine which images are included. |
 | `staging_lot_details.total_observed_image_count` | Candidate image-count field | Investigate | Pending audit | Compare with detail-image count and primary-image presence before selecting redundant fields. |
 
-### Derived conflict and coverage fields
+### Derived fields
 
 | Staging source | Processed destination | Decision | Implementation | Rule |
 |---|---|---|---|---|
+| `staging_auctions.opening_date_source`; Both `expected_close_date_source` | `auction_lots.scheduled_duration_seconds` | Derive | Planned | Match the lot to its auction by `auction_id`. Calculate the selected lot expected close minus the auction opening using timezone-aware datetimes converted to UTC. Assume the auction opening applies to its lots. Require a positive duration and preserve fractional seconds when present. Do not substitute actual close. Instant-win expected-close values may not represent the original schedule and require separate checkpoint eligibility rules. |
 | Both retail-price observations | `auction_lots.has_retail_price_conflict` | Derive | Planned | `1` when both amounts are valid and present but differ after monetary normalization. `0` means no observed conflict, not necessarily agreement. |
 | Both category observations | `auction_lots.has_category_conflict` | Derive | Planned | `1` when both categories are present but differ after agreed text normalization. Handle missingness separately. |
 | Presence of summary row | Candidate: `auction_lots.has_summary_record` | Derive | Proposed | Record endpoint coverage if unresolved gaps remain. QA field, not an initial predictor. |
