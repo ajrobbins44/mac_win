@@ -38,13 +38,13 @@ Endpoints 3-5 use identifiers obtained from Endpoint 2 and can be requested inde
 
 ## Request examples
 
-**Step 1: Auction lookup** 
+**Endpoint 1: Auction lookup** 
 `curl "https://api.macdiscount.com/auctions/HEA2602-01-A1?getItems=0"`
 
 Verify that a generated auction number exists, obtain its numeric auction ID, and
 collect select auction-level metadata. Selected fields are stored in `staging_auctions`.
 
-**Step 2: Auction lots**
+**Endpoint 2: Auction lots**
 `curl "https://api.macdiscount.com/auctions/71841?pg=1&ppg=100"`
 
 Retrieve auction metadata and a page of lots belonging to a verified auction.
@@ -55,20 +55,20 @@ Increment `pg` for each additional request, keeping `ppg=100`, until a successfu
 response contains less than 100 lots, including an empty page. This marks the
 end of the auction's lot listing.
 
-**Step 3: Lot details** 
+**Endpoint 3: Lot details** 
 `curl "https://api.macdiscount.com/auction/HEA2602-01-A1/lot/2054M"`
 
 Retrieve detailed metadata for one lot using its auction number and lot number.
 Selected fields are stored in `staging_lot_details`.
 
-**Step 4: Bid history:**
+**Endpoint 4: Bid history:**
 `curl "https://api.macdiscount.com/auctions/lot/49027749/bid-history"`
 
 Retrieve the lot's reported bid history. Each object in the response's `bids`
 array is stored in `staging_bid_events`. The collection information and 
 total observed bids are stored in `staging_lot_bid_histories`.
 
-**Step 5: Lot bid state**
+**Endpoint 5: Lot bid state**
 `curl "https://api.macdiscount.com/map-bid/ddb/lot/47658465" -H "Authorization: anonymous"` 
 
 Retrieve one bid-state snapshot for each closed lot, including its launch timestamp, 
