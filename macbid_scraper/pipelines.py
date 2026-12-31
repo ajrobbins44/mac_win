@@ -16,7 +16,6 @@ from database.connection import(
     create_staging_engine,
 )
 
-
 from database.staging_tables import (
     collection_runs,
     staging_auctions,
@@ -24,6 +23,7 @@ from database.staging_tables import (
     staging_lot_bid_histories,
     staging_lot_details,
     staging_lot_summaries,
+    staging_lot_bid_state,
 )
 
 from .items import (
@@ -32,25 +32,11 @@ from .items import (
     LotDetailItem,
     LotBidHistoryItem,
     BidEventItem,
+    LotBidStateItem
 )
-
+from macbid_scraper.helpers import current_utc_timestamp
 
 from config import STAGING_DATABASE_PATHS
-
-# ---------------------------------------------------------
-# UTC_NOW_TEXT
-# ---------------------------------------------------------
-def utc_now_text() -> str:
-    """Return the current UTC time as an ISO format string."""
-   
-    return datetime.now(
-        timezone.utc
-    ).isoformat(
-        timespec="milliseconds"
-    ).replace(
-        "+00:00",
-        "Z"
-    )
 
 # ---------------------------------------------------------
 # STAGING SQLITE PIPELINE
@@ -244,7 +230,7 @@ class StagingSQLitePipeline:
         )
 
         run_values = {
-            "started_at_utc": utc_now_text(),
+            "started_at_utc": current_utc_timestamp(),
             "ended_at_utc": None,
 
             "target_start_date": start_date.isoformat(),
@@ -393,6 +379,13 @@ class StagingSQLitePipeline:
                 ],
             )
 
+        elif isinstance(item, LotBidStateItem):
+            self.insert_source_record(
+                item=item,
+                table=staging_lot_bid_state,
+                conflict_columns=[staging_lot_bid_state.c.lot_id],
+            )
+
         else:
             raise TypeError(
                 "Unsupported Item type: "
@@ -428,7 +421,7 @@ class StagingSQLitePipeline:
                 == collection_run_id
             )
             .values(
-                ended_at_utc=utc_now_text(),
+                ended_at_utc=current_utc_timestamp(),
                 status=run_status,
                 status_reason=reason
             )

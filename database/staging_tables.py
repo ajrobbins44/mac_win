@@ -672,3 +672,34 @@ staging_bid_events = Table(
         name="uq_staging_bid_lot_sequence",
     ),
 )
+
+# --------------------------------------------------------------
+# Staging Lot Bid State
+# --------------------------------------------------------------
+
+staging_lot_bid_state = Table(
+    "staging_lot_bid_state",
+    metadata,
+
+    Column(
+        "lot_id", 
+        Integer, 
+        primary_key=True
+    ),
+    Column(
+        "collection_run_id",
+        Integer,
+        ForeignKey("collection_runs.collection_run_id"),
+        nullable=False,
+    ),
+    Column("response_collected_at_utc", Text, nullable=False),
+
+    # Preserve source timestamps 
+    Column("date_launched_source", Text, nullable=True),
+    Column("last_bid_time_source", Text, nullable=True),
+    Column("lot_end_time_source", Text, nullable=True),
+    Column("watchers_count_source", Integer, nullable=True),
+
+    # Derived from winning_bid_id == "INSTANT_WIN" in the source response.
+    Column("is_instant_win", Integer, nullable=True),
+)

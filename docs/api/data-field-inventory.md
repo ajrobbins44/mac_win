@@ -9,11 +9,11 @@ This inventory records JSON fields observed in samples from the four public, una
 
 **Staging disposition.** “Stored in staging” means the source value is represented in staging, possibly under a different column name. “Not stored in staging” means the field is omitted from the staging records. “Expanded” means selected child values are written to staging rows. “Verify staging mapping” marks a documentation gap that requires a check against the existing collector and table definitions. Observed JSON types and sample nulls describe the response sample. SQLite types, nullability, and constraints come from the staging schema.
 
-### Endpoint 1: Auction lookup by auction number
-
-**Staging destination** — `staging_auctions`.
+### Endpoint 1: Auction lookup by auction ID
 
 #### GET `/auctions/{auction_number}?getItems=0`
+
+**Staging destination** — `staging_auctions`.
 
 **Response shape:** One auction JSON object.
 
@@ -68,13 +68,13 @@ to be empty. Item records are obtained through endpoint 2: auction items by auct
 | `location_auction_build_config_id` | Integer | No | Not stored in staging | Appears to be an internal configuration identifier. |
 | `location_name` | String | No | Stored in staging | Human-readable location and auction group, such as `Henderson - A`. |
 | `building_id` | Integer | No | Stored in staging | Primary warehouse identifier, such as `Henderson` or `North Las Vegas`. |
-| `items` | Array | No | Not stored in staging | Empty because `getItems=0`; items should come from the dedicated auction-items request. |
+| `items` | Array | No | Not stored in staging | Empty because `getItems=0`; **items should come from the dedicated auction-items request.** |
 
 ### Endpoint 2: Auction items by auction ID
 
-**Staging destination** — `staging_lot_summaries` (from `items[]`).
-
 #### GET `/auctions/{auction_id}?pg={page}&ppg={page_size}`
+
+**Staging destination** — `staging_lot_summaries` (from `items[]`).
 
 **Response shape:** One auction JSON object containing an `items` array.
 
@@ -129,9 +129,9 @@ up to 100 items. `total_lots` was NULL in the January–March staging audit. The
 
 ### Endpoint 3: Single item by auction ID and lot number
 
-**Staging destination** — `staging_lot_details`.
-
 #### GET `/auction/{auction_id}/lot/{lot_number}`
+
+**Staging destination** — `staging_lot_details`.
 
 **Response shape:** One lot JSON object containing:
 - detailed lot and product fields;
@@ -188,9 +188,9 @@ up to 100 items. `total_lots` was NULL in the January–March staging audit. The
 
 ### Endpoint 4: Bid history by lot ID
 
-**Staging destination** — `staging_lot_bid_histories` and `staging_bid_events`.
-
 #### GET `/auctions/lot/{lot_id}/bid-history`
+
+**Staging destination** — `staging_lot_bid_histories` and `staging_bid_events`.
 
 **Response shape:** One JSON object containing a `bids` array.
 
@@ -217,6 +217,45 @@ not the alphanumeric `lot_number`.
 | `bidType` | String | No | Stored in staging | Source bid mechanism, for example `manual`. |
 | `isCurrentUser` | Boolean | No | Not stored in staging | Account-relative field with no analytical value in an unauthenticated research collection. |
 | `isCurrentWinner` | Boolean | Absent on some rows | Not stored in staging | Describes the final current winner when the response is retrieved; it is not a prediction-time feature. |
+
+### Endpoint 5: Closed-lot bid state by lot ID
+
+#### GET /map-bid/ddb/lot/{lot_id}
+
+**Staging destination** — `staging_lot_bid_state`.
+
+**Required request header:** `Authorization: anonymous`.
+
+**Response shape:** One JSON object containing the lot’s reported bid state. This project collects one snapshot per lot after its auction has closed.
+
+**Identifier note:** This endpoint requires the numeric `lot_id`, not the alphanumeric `lot_number`.
+
+#### Lot bid state fields
+
+| JSON field | Observed type | Null or absent in sample? | Staging disposition | Staging note or source interpretation |
+|---|---|---|---|---|
+| `date_launched` | String; ISO 8601 timestamp when populated | No; empty string | Stored in staging | Stored as `date_launched_source`. Represent an empty string as `NULL`; preserve populated source timestamp text. |
+| `last_updated` | ISO 8601 timestamp | No | Not stored in staging | Source record-update timestamp. Collection time is recorded separately. |
+| `winning_bid_id` | String | No | Derived indicator only | Derive `is_instant_win` from whether the value equals `"INSTANT_WIN"`. Preserve `NULL` when the indicator cannot be determined. Do not retain the raw value, which can contain a customer identifier. |
+| `last_bid_time` | ISO 8601 timestamp | No | Stored in staging | Stored as `last_bid_time_source`. Preserve populated source timestamp text; represent missing or empty values as `NULL`. |
+| `total_bids` | String containing an integer | No | Not stored in this table | Bid totals are already retained from other lot endpoints. |
+| `is_open` | Boolean | No | Not stored in staging | Reports whether bidding remains open. This collection targets closed lots. |
+| `lot_number` | String | No | Not stored in this table | Already retained in the lot summary and detail tables. |
+| `unique_bidders` | Array of integer customer identifiers | No | Not stored in staging | Omit the identifying array. A reported unique-bidder count is already retained from other lot endpoints. |
+| `stock_image_url` | String/URL | No | Not stored in staging | Image reference is unnecessary for this collection. |
+| `lot_id` | Integer | No | Stored in staging | Primary key linking the bid-state record to its lot. |
+| `assurance_bidders` | Array; empty in sample | No | Not stored in staging | Omit bidder-linked identifiers; no individual bidder information is retained from this endpoint. |
+| `extension_window` | ISO 8601 timestamp | No | Not stored in staging | Reported extension-window timestamp; not selected for this table. |
+| `end_time` | ISO 8601 timestamp | No | Stored in staging | Stored as `lot_end_time_source`. Preserve the endpoint’s reported timestamp separately from other lot closing fields. |
+| `winning_bidder_id` | String containing a customer identifier | No | Not stored in staging | Customer-linked identifier unnecessary for the research. |
+| `location_id` | String containing an integer | No | Not stored in this table | Location information is already retained from other endpoints. |
+| `auction_id` | String containing an integer | No | Not stored in this table | The lot’s auction relationship is already retained in the lot summary and detail tables. |
+| `current_bid` | String containing a monetary amount | No | Not stored in this table | Winning bid amounts are retained from other lot endpoints. |
+| `has_buyer_assurance` | Boolean | No | Not stored in staging | Buyer-assurance state is outside the selected collection scope. |
+| `instant_win_price` | Null; numeric in other observed responses | Yes | Not stored in this table | Already retained from the lot-detail endpoint. |
+| `title` | String | No | Not stored in this table | Product names are already retained from the lot summary and detail endpoints. |
+| `watchers_count` | Integer | No | Stored in staging | Stored as `watchers_count_source`. Represents the reported count at collection, not a reconstructed count at an earlier prediction checkpoint. |
+| `status` | String | No; empty string | Not stored in staging | Source state label; not selected for this table. |
 
 ## Staging metadata and coverage
 

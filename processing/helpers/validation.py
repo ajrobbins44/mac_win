@@ -3,6 +3,9 @@
 # VALIDATE_NONNULL_BOOLEAN
 # ----------------------------------------------------------------------
 
+from processing.helpers.normalize import normalize_integer
+
+
 def validate_nonnull_boolean(value, field: str) -> int:
     """Require a Boolean or integer 0/1 and return integer 0/1."""
 
@@ -37,7 +40,7 @@ def validate_nonnull_positive_integers(row, fields) -> dict[str, int]:
     validated = {}
 
     for field in fields:
-        value = row[field]
+        value = normalize_integer(row[field], field)
 
         if type(value) is not int or value <= 0:
             raise ValueError(
@@ -57,18 +60,14 @@ def validate_nullable_positive_integers(row, fields):
     validated = {}
 
     for field in fields:
-        value = row[field]
 
+        value = row[field]
+        
         if value is None:
             validated[field] = None
             continue
 
-        if type(value) is not int or value <= 0:
-            raise ValueError(
-                f"{field} must be a positive integer or None, "
-                f"got {value!r}"
-            )
-
+        value = normalize_integer(value, field)
         validated[field] = value
 
     return validated
@@ -83,9 +82,9 @@ def validate_nonnull_nonnegative_integers(row, fields) -> dict[str, int]:
     validated = {}
 
     for field in fields:
-        value = row[field]
+        value = normalize_integer(row[field], field)
 
-        if type(value) is not int or value < 0:
+        if value < 0:
             raise ValueError(
                 f"{field} must be a non-negative integer, got {value!r}"
             )
@@ -107,16 +106,18 @@ def validate_nullable_nonnegative_integers(
     validated = {}
 
     for field in fields:
+
         value = row[field]
 
         if value is None:
             validated[field] = None
             continue
 
-        if type(value) is not int or value < 0:
+        value = normalize_integer(value, field)
+
+        if value < 0:
             raise ValueError(
-                f"{field} must be a non-negative integer or None, "
-                f"got {value!r}"
+                f"{field} must be a non-negative integer, got {value!r}"
             )
 
         validated[field] = value

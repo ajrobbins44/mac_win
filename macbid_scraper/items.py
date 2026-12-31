@@ -3,7 +3,6 @@
 # See documentation in:
 # https://docs.scrapy.org/en/latest/topics/items.html
 
-from dataclasses import dataclass
 from scrapy.item import Item, Field
 
 class CollectedRecordItem(Item):
@@ -424,3 +423,42 @@ class BidEventItem(CollectedRecordItem):
     # Derived using anonId only while the response is held in memory.
     # The source bidder label itself must not be persisted.
     total_unique_bidder_count = Field()
+
+class LotBidStateItem(CollectedRecordItem):
+    """One privacy-minimized lot bid-state record collected from Endpoint 5.
+
+    Endpoint:
+        GET /map-bid/ddb/lot/{lot_id}
+
+    Request header:
+        Authorization: anonymous
+
+    One LotBidStateItem is yielded for each successful lot response.
+    Its fields are stored in staging_lot_bid_state.
+
+    Preserve source launch, latest-bid, and end timestamps for later
+    validation and normalization. The response represents the state
+    retrieved at collection time, not a sequence of historical states.
+
+    Derive is_instant_win from the winning_bid_id sentinel "INSTANT_WIN"
+    without retaining other winning-bid identifier values.
+    """
+
+    # ------------------------------------------------------------------
+    # Identifiers and provenance
+    # ------------------------------------------------------------------
+    lot_id = Field()
+    collection_run_id = Field()
+    response_collected_at_utc = Field()
+
+    # ------------------------------------------------------------------
+    # Source timestamps
+    # ------------------------------------------------------------------
+    date_launched_source = Field()
+    last_bid_time_source = Field()
+    lot_end_time_source = Field()
+
+    watchers_count_source = Field()
+
+    # Derived from winning_bid_id == "INSTANT_WIN"
+    is_instant_win = Field()

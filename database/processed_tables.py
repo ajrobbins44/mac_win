@@ -116,12 +116,6 @@ auctions = Table(
         ),
         nullable=False,
     ),
-    Column(
-        "response_collected_at_local",
-        Text,
-        nullable=False,
-    ),
-
     # Auction dates
     Column(
         "scheduled_open_at_local",
@@ -267,4 +261,20 @@ auction_lots = Table(
         Integer,
         nullable=True,
     ),
+    Column(
+        "condition_name",
+        Text,
+        nullable=True,
+    ),
+    Column(
+        "retail_price_cents",
+        Integer,
+        nullable=False
+    ),
+    Column(
+        "has_retail_price_conflict",
+        Integer,
+        nullable=False
+    )
+
 )

@@ -120,9 +120,7 @@ def prepare_auction_lot_values(row):
     # Values must be a valid string
     text_values = normalize_nonnull_text_fields(
         row,
-        (
-            "lot_number",
-        ),
+        ("lot_number",),
     )
 
     # Values may be a valid string or None
@@ -131,6 +129,7 @@ def prepare_auction_lot_values(row):
         (
             "product_name",
             "product_upc",
+            "condition_name"
         )
     )
 
@@ -164,25 +163,24 @@ def prepare_auction_lot_values(row):
         ),
     )
 
-    count_values = validate_nonnull_nonnegative_integers(
+    numeric_values = validate_nonnull_nonnegative_integers(
         row,
-        (
-            "total_bids_source", 
-        ),
+        ("total_bids_source",),
     )
 
-    nullable_count_values = validate_nullable_nonnegative_integers(
+    nullable_numeric_values = validate_nullable_nonnegative_integers(
         row,
-        (
-            "unique_bidders_source", 
-        )
+        ("unique_bidders_source",)
     )
 
-    monetary_values = normalize_nullable_cents_fields (
+    monetary_values = normalize_nonnull_cents_fields(
         row,
-        (
-            "winning_bid_amount_source", 
-        ),
+        ("retail_price_source",),
+    )
+
+    nullable_monetary_values = normalize_nullable_cents_fields (
+        row,
+        ("winning_bid_amount_source",),
     )
 
     return {
@@ -201,13 +199,40 @@ def prepare_auction_lot_values(row):
         "is_partial": boolean_values["is_partial_source"],
 
         # Exclude final counts from earlier predictions
-        "total_bids_count": count_values["total_bids_source"],
-        "unique_bidders_count": nullable_count_values["unique_bidders_source"],
+        "total_bids_count": numeric_values["total_bids_source"],
+        "unique_bidders_count": nullable_numeric_values["unique_bidders_source"],
 
         # The prediction target
-        "winning_bid_amount_cents": monetary_values["winning_bid_amount_source"],
+        "winning_bid_amount_cents": nullable_monetary_values["winning_bid_amount_source"],
+
+        # MUST DO CONFLICT RESOLUTION FIRST
+        "retail_price_cents": monetary_values["retail_price_source"],
     }
-    
+
+# ----------------------------------------------------------------------
+# PREPARE_RETAIL_PRICE_COMPARISON
+# ----------------------------------------------------------------------
+
+def prepare_retail_price_comparison(
+    *,
+    summary_price_cents,
+    detail_price_cents,
+) -> dict[str, int | None]:
+    """Compare normalized retail prices when both are present."""
+
+    if summary_price_cents is None or detail_price_cents is None:
+        return {
+            "has_retail_price_conflict": 0,
+            "retail_price_difference_cents": None,
+        }
+
+    difference = detail_price_cents - summary_price_cents
+
+    return {
+        "has_retail_price_conflict": int(difference != 0),
+        "retail_price_difference_cents": difference,
+    }
+
 # ----------------------------------------------------------------------
 # IMPORT_AUCTION_LOTS
 # ----------------------------------------------------------------------
@@ -290,16 +315,40 @@ def import_auction_lots(
                 lot_id = lot_values["lot_id"]
 
                 if lot_id not in lot_values_by_id:
-                    # Save the first prepared observation of this lot from the fallback source.
+                    # No second observation is available for comparison yet.
+                    lot_values.update(
+                        prepare_retail_price_comparison(
+                            summary_price_cents=None,
+                            detail_price_cents=None,
+                        )
+                    )
+
+                    # Save the first prepared observation of this lot.
                     lot_values_by_id[lot_id] = lot_values
+
                 else:
                     existing_values = lot_values_by_id[lot_id]
 
-                    # Validate that the lot_number and auction_id match between 
+                    # Validate that the lot_number and auction_id match between
                     # the existing and incoming values.
                     validate_lot_identifier_agreement(
-                        existing_values, 
-                        lot_values
+                        existing_values,
+                        lot_values,
+                    )
+
+                    # Identify each source's normalized price before merging.
+                    if source_name == "detail":
+                        summary_price = existing_values["retail_price_cents"]
+                        detail_price = lot_values["retail_price_cents"]
+                    else:
+                        summary_price = lot_values["retail_price_cents"]
+                        detail_price = existing_values["retail_price_cents"]
+
+                    lot_values.update(
+                        prepare_retail_price_comparison(
+                            summary_price_cents=summary_price,
+                            detail_price_cents=detail_price,
+                        )
                     )
 
                     # Replace fallback values with non-None preferred values.
@@ -309,6 +358,7 @@ def import_auction_lots(
                         for field, value in lot_values.items()
                         if value is not None
                     })
+
         finally:
             # Ensure the cursor is closed to avoid resource leaks.
             rows.close()

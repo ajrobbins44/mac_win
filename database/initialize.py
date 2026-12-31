@@ -12,6 +12,7 @@ REQUIRED_TABLES = {
     "staging_lot_details",
     "staging_lot_bid_histories",
     "staging_bid_events",
+    "staging_lot_bid_state",
 }
 
 def initialize_database(

@@ -12,6 +12,7 @@ from database.staging_tables import (
     staging_lot_bid_histories,
     staging_lot_details,
     staging_lot_summaries,
+    staging_lot_bid_state,
 )
 
 from macbid_scraper.items import (
@@ -20,6 +21,7 @@ from macbid_scraper.items import (
     LotDetailItem,
     LotSummaryItem,
     BidEventItem,
+    LotBidStateItem,
 )
 from macbid_scraper.pipelines import (
     StagingSQLitePipeline,
@@ -175,6 +177,17 @@ def february_items():
                 is_matched_proxy=0,
                 bid_type="manual",
                 total_unique_bidder_count=1,
+            ),
+        ],
+        "bid_states": [
+            LotBidStateItem(
+                lot_id=49027749,
+                response_collected_at_utc=collected_at,
+                date_launched_source="2026-01-24T02:35:36.536Z",
+                last_bid_time_source="2026-02-02T05:22:43.332Z",
+                lot_end_time_source="2026-02-02T05:23:38.000Z",
+                watchers_count_source=8,
+                is_instant_win=0,
             ),
         ],
     }
@@ -337,6 +350,17 @@ def september_items():
                 total_unique_bidder_count=2,
             ),
         ],
+        "bid_states": [
+            LotBidStateItem(
+                lot_id=62499568,
+                response_collected_at_utc=collected_at,
+                date_launched_source="2026-08-29T01:35:01.132Z",
+                last_bid_time_source="2026-09-02T02:52:31.515Z",
+                lot_end_time_source="2026-09-02T02:57:39.000Z",
+                watchers_count_source=4,
+                is_instant_win=0,
+            ),
+        ],
     }
 
 @pytest.mark.parametrize(
@@ -404,6 +428,7 @@ def test_staging_pipeline_stores_each_item_type(
     detail_items = fixture_data["details"]
     history_items = fixture_data["histories"]
     bid_items = fixture_data["bids"]
+    bid_state_items = fixture_data["bid_states"]
 
     # Flatten the monthly fixture into processing order.
     items = [
@@ -412,6 +437,7 @@ def test_staging_pipeline_stores_each_item_type(
         *monthly_items["details"],
         *monthly_items["histories"],
         *monthly_items["bids"],
+        *monthly_items["bid_states"],
     ]
 
     # Process every Item twice. The second pass simulates duplicate
@@ -434,71 +460,129 @@ def test_staging_pipeline_stores_each_item_type(
     try:
         with verification_engine.connect() as connection:
 
-            assert count_rows(
-                connection,
-                collection_runs,
-            ) == 1
+            # There should be exactly one collection run.
+            run = connection.execute(
+                select(collection_runs)
+            ).mappings().one()
 
-            assert count_rows(
-                connection,
-                staging_auctions,
-            ) == 1
+            assert run["status"] == "completed"
+            run_id = run["collection_run_id"]
 
-            assert count_rows(
-                connection,
-                staging_lot_summaries,
-            ) == 1
-
-            assert count_rows(
-                connection,
-                staging_lot_details,
-            ) == 1
-
-            assert count_rows(
-                connection,
-                staging_lot_bid_histories,
-            ) == 1
-
-            assert count_rows(
-                connection,
-                staging_bid_events,
-            ) == len(monthly_items["bids"])
-
-            run_status = connection.scalar(
-                select(collection_runs.c.status)
+            # Each entry identifies a fixture list, its table,
+            # and the primary key used to match items to stored rows.
+            table_checks = (
+                ("auctions", staging_auctions, "auction_id"),
+                ("summaries", staging_lot_summaries, "lot_id"),
+                ("details", staging_lot_details, "lot_id"),
+                ("histories", staging_lot_bid_histories, "lot_id"),
+                ("bids", staging_bid_events, "bid_key"),
+                ("bid_states", staging_lot_bid_state, "lot_id"),
             )
 
-            assert run_status == "completed"
-
-            stored_auction_numbers = set(
-                connection.execute(
-                    select(
-                        staging_auctions.c.auction_number
-                    )
-                ).scalars()
-            )
-
-            expected_auction_numbers = {
-                item["auction_number"]
-                for item in monthly_items["auctions"]
+            # These fields arrive as numbers but are stored as TEXT.
+            numeric_fields_stored_as_text = {
+                ("auctions", "lot_fee_override_source"),
+                ("summaries", "winning_bid_amount_source"),
+                ("summaries", "retail_price_source"),
+                ("details", "instant_win_price_source"),
+                ("details", "buyers_assurance_cost_source"),
+                ("details", "winning_bid_amount_source"),
+                ("details", "retail_price_source"),
             }
 
-            assert stored_auction_numbers == expected_auction_numbers
+            for fixture_key, table, key_field in table_checks:
+                expected_items = monthly_items[fixture_key]
+                stored_rows = connection.execute(
+                    select(table)
+                ).mappings().all()
 
-            stored_product_names = set(
-                connection.execute(
-                    select(
-                        staging_lot_details.c.product_name
+                # Each fixture item was processed twice, but should
+                # have produced only one row.
+                assert len(stored_rows) == len(expected_items), table.name
+
+                stored_by_key = {
+                    row[key_field]: row for row in stored_rows
+                }
+                expected_keys = {item[key_field] for item in expected_items}
+                assert set(stored_by_key) == expected_keys, table.name
+
+                for item in expected_items:
+                    key = item[key_field]
+                    stored = stored_by_key[key]
+
+                    # The pipeline assigns the run ID, not the fixture.
+                    assert stored["collection_run_id"] == run_id, (
+                        table.name, key, "collection_run_id"
                     )
-                ).scalars()
-            )
 
-            expected_product_names = {
-                item["product_name"]
-                for item in monthly_items["details"]
-            }
+                    for field, item_value in item.items():
+                        if field == "collection_run_id":
+                            continue
 
-            assert stored_product_names == expected_product_names
+                        expected_value = item_value
+                        if (
+                            (fixture_key, field) in numeric_fields_stored_as_text
+                            and type(item_value) in (int, float)
+                        ):
+                            expected_value = str(item_value)
+
+                        assert field in stored, (table.name, key, field)
+                        assert stored[field] == expected_value, (
+                            f"{table.name}[{key!r}].{field}: "
+                            f"expected {expected_value!r}, "
+                            f"got {stored[field]!r}"
+                        )
 
     finally:
         verification_engine.dispose()
+
+
+def test_staging_pipeline_stores_lot_bid_state(tmp_path, pipeline_spider):
+    """Test that the staging pipeline correctly stores a lot bid state item in the database. 
+    The lot bid state item is a late addition to the staging pipeline, so this test is ensures
+    that it is correctly stored in the database while separate from other staging tables.
+    """
+
+    db_path = tmp_path / "staging_test.sqlite"
+    engine = create_staging_engine(db_path)
+
+    # Create just the two tables this test needs.
+    try:
+        collection_runs.metadata.create_all(
+            engine,
+            tables=[collection_runs, staging_lot_bid_state],
+        )
+    finally:
+        engine.dispose()
+
+    pipeline = StagingSQLitePipeline(
+        database_paths={pipeline_spider.start_date.month: db_path},
+        scraper_version="test",
+        schema_version="test",
+    )
+    pipeline.open_spider(pipeline_spider)
+
+    item = LotBidStateItem(
+        lot_id=46191814,
+        response_collected_at_utc="2026-12-18T19:00:00.000Z",
+        date_launched_source="2026-01-13T02:35:33.598Z",
+        watchers_count_source=13,
+        is_instant_win=0,
+    )
+
+    try:
+        assert pipeline.process_item(item, pipeline_spider) is item
+
+        with pipeline.require_engine().connect() as conn:
+            row = conn.execute(
+                select(staging_lot_bid_state)
+            ).mappings().one()
+
+        assert row["lot_id"] == 46191814
+        assert row["date_launched_source"] == "2026-01-13T02:35:33.598Z"
+        assert row["collection_run_id"] == pipeline.require_collection_run_id()
+        assert row["watchers_count_source"] == 13
+        assert row["is_instant_win"] == 0
+        assert row["last_bid_time_source"] is None
+    finally:
+        pipeline.on_close_spider(pipeline_spider, reason="finished")

@@ -42,6 +42,7 @@ TABLES_TO_AUDIT = (
     "staging_lot_details",
     "staging_lot_bid_histories",
     "staging_bid_events",
+    "staging_lot_bid_state",
 )
 
 TABLES_TO_PROCESS_PARTIAL = (

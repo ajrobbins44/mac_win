@@ -47,6 +47,29 @@ def normalize_nullable_text_fields(row, fields):
     return normalized
 
 # ---------------------------------------------------------
+# NORMALIZE_INTEGER
+# ---------------------------------------------------------
+
+def normalize_integer(value, field: str) -> int:
+    """Convert integer text to int; reject other non-integer values."""
+
+    if isinstance(value, str):
+        try:
+            value = int(value.strip())
+        except ValueError as exc:
+            raise ValueError(
+                f"{field} must contain an integer, got {value!r}"
+            ) from exc
+
+    # Reject Boolean values and floats.
+    if type(value) is not int:
+        raise ValueError(
+            f"{field} must contain an integer, got {value!r}"
+        )
+
+    return value
+
+# ---------------------------------------------------------
 # NORMALIZE_NONNULL_CENTS
 # ---------------------------------------------------------
 

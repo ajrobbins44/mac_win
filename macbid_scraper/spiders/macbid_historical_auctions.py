@@ -1,5 +1,5 @@
 import json
-from datetime import date, datetime, timezone
+from datetime import date
 from typing import Any, cast
 from urllib.parse import quote, urlencode
 from pathlib import Path
@@ -11,6 +11,7 @@ from scrapy.http import TextResponse, Request, Response
 from scrapy.spidermiddlewares.httperror import HttpError
 from twisted.python.failure import Failure
 
+from macbid_scraper.helpers import current_utc_timestamp
 from macbid_scraper.items import (
     AuctionRecordItem, 
     LotSummaryItem, 
@@ -37,17 +38,6 @@ PATTERN_FILE = Path(
     "auction_patterns",
     "pattern_behavior_batches1-3.csv"
 )
-
-def current_utc_timestamp() -> str:
-    """Return the current UTC time in ISO 8601 format.
-    Used to assign the response_collected_at_utc field.
-    """
-
-    return (
-        datetime.now(timezone.utc)
-        .isoformat(timespec="milliseconds")
-        .replace("+00:00", "Z")
-    )
 
 class MacbidHistoricalAuctionsSpider(Spider):
     """Collect historical MAC.BID auctions, lots, and bid events."""

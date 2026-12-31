@@ -1,10 +1,14 @@
-from datetime import date
+
+import pytest
+import json
 import logging
+
+from datetime import date
 from types import SimpleNamespace
 from typing import cast
 from unittest.mock import MagicMock
 
-import pytest
+from scrapy.http import TextResponse
 from scrapy.crawler import Crawler
 from scrapy.settings import Settings
 
@@ -57,6 +61,10 @@ class FakeStats:
             current_value + count
         )
 
+# ---------------------------------------------------------
+# TEST_SETTINGS
+# ---------------------------------------------------------
+
 @pytest.fixture
 def test_settings() -> Settings:
     """Return the Scrapy settings needed by test doubles."""
@@ -79,6 +87,10 @@ def test_settings() -> Settings:
         }
     )
 
+# ---------------------------------------------------------
+# PIPELINE_SPIDER
+# ---------------------------------------------------------
+
 @pytest.fixture
 def pipeline_spider(
     test_settings: Settings,
@@ -99,6 +111,10 @@ def pipeline_spider(
             settings=test_settings,
         ),
     )
+
+# ---------------------------------------------------------
+# HISTORICAL_SPIDER
+# ---------------------------------------------------------
 
 @pytest.fixture
 def historical_spider(
@@ -127,3 +143,21 @@ def historical_spider(
             crawler
         )
     )
+
+# ---------------------------------------------------------
+# MAKE_JSON_RESPONSE
+# ---------------------------------------------------------
+
+@pytest.fixture
+def make_json_response():
+    """Return a function that builds fake JSON responses without HTTP."""
+
+    def build(url, payload, *, status=200):
+        return TextResponse(
+            url=url,
+            status=status,
+            body=json.dumps(payload).encode("utf-8"),
+            encoding="utf-8",
+        )
+
+    return build
